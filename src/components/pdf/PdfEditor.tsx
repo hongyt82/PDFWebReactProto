@@ -9,31 +9,10 @@ import workerSrc from 'pdfjs-dist/build/pdf.worker.mjs?url';
 /**
  * PdfEditor (Vite / Offline-Ready)
  * ---------------------------------------------------------------------------
- * 이 컴포넌트는 PDF를 로드한 뒤, 단일 페이지를 렌더링하고 그 위에 오버레이(UI 박스)를
- * 배치/편집하여 JSON 포맷으로 내보내거나, 해당 오버레이를 시각적으로 반영한
- * "서식화된 PDF"를 저장하는 기능을 제공합니다.
- *
- * ✅ 오프라인(인터넷 단절) 환경 지원
- *  - pdf.js 워커 및 CMaps를 모두 "로컬(public/)"에서 서빙합니다.
- *  - 메인 스크립트(pdfjs-dist 버전)와 워커/CMaps 버전이 반드시 같아야 합니다.
- *  - Vite 기준 예시 폴더 구조:
- *      public/
- *        pdfjs/
- *          pdf.worker.min.mjs (※ 워커는 ?url import를 쓰므로 복사 불필요)
- *          cmaps/
- *            *.bcmap
- *
- * ✅ 좌표 일관성
- *  - 캔버스의 실제 렌더 픽셀 크기와 오버레이 기준 크기를 동일하게 유지합니다.
- *  - 오버레이 부모 래퍼에는 padding/border가 없고, 장식은 바깥 래퍼에 둡니다.
- *
- * ✅ 메타데이터 & JSON
- *  - creationDate/user/department 메타데이터를 포함한 전체 JSON을 생성/다운로드합니다.
- *  - 각 페이지별 isChange(오버레이 유무)와 components(좌표/크기/상태)를 포함합니다.
- *
- * ✅ PDF 저장(pdf-lib)
- *  - 현재 오버레이 상태(JSON 기반 좌표)를 PDF 좌표계로 변환하여 시각적으로 표시합니다.
- *  - 텍스트/버튼/체크/라디오/금지표시 등을 간단한 도형/텍스트로 그립니다.
+ * - 오프라인에서도 동작하도록 pdf.js 워커는 ?url import, CMaps는 public/pdfjs/cmaps/에서 로드
+ * - 캔버스 렌더 크기와 동일 좌표계로 오버레이를 배치해 저장/복원 오차 최소화
+ * - pdf-lib으로 "서식화된 PDF" 생성 (텍스트/버튼/체크/라디오/금지표시 등)
+ * - 체크박스/라디오/서클슬래시는 정사각형을 유지하도록 잠금 및 보정
  */
 
 // ---------------------------------------------------------------------------
@@ -61,6 +40,9 @@ interface OverlayItem {
   checked?: boolean;
 }
 
+// 정사각형 유지 대상
+const isSquareType = (t: OverlayType) => t === 'checkbox' || t === 'radio' || t === 'circleSlash';
+
 export default function PdfEditor() {
   // -------------------------------------------------------------------------
   // 기본 상태/레퍼런스
@@ -86,7 +68,7 @@ export default function PdfEditor() {
     department: '경영팀',
   });
 
-  // 콘솔 로그 토글 (필요 없으면 false로)
+  // 디버그 로그 토글
   const VERBOSE = true;
 
   const logCurrentPageOverlayCoords = () => {
@@ -108,7 +90,7 @@ export default function PdfEditor() {
   };
 
   // -------------------------------------------------------------------------
-  // 워커 설정 (오프라인 전용) — 워커 URL을 명시적으로 지정
+  // 워커 설정 (오프라인 전용) — 워커 URL 명시
   // -------------------------------------------------------------------------
   useEffect(() => {
     (pdfjsLib as any).GlobalWorkerOptions.workerSrc = workerSrc;
@@ -118,9 +100,7 @@ export default function PdfEditor() {
   // 파일 선택 → PDF 로드 (로컬 CMaps 지정)
   // -------------------------------------------------------------------------
   useEffect(() => {
-    if (!file) {
-      setPdfDoc(null); setNumPages(0); setCurrentPage(1); return;
-    }
+    if (!file) { setPdfDoc(null); setNumPages(0); setCurrentPage(1); return; }
     const reader = new FileReader();
     reader.onload = async () => {
       const arrayBuffer = reader.result as ArrayBuffer;
@@ -133,7 +113,6 @@ export default function PdfEditor() {
       setPdfDoc(doc);
       setNumPages(doc.numPages);
       setCurrentPage(1);
-      // PDF 로드 시 메타데이터 초기화
       setMetadata(generateMetadata());
     };
     reader.readAsArrayBuffer(file);
@@ -155,7 +134,7 @@ export default function PdfEditor() {
       const ctx = canvas.getContext('2d'); if (!ctx) return;
 
       const baseViewport = page.getViewport({ scale: 1 });
-      const targetWidth = 720; // 원하는 화면 폭(예시)
+      const targetWidth = 720; // 화면 기준 폭(예시)
       const scale = targetWidth / baseViewport.width;
       const viewport = page.getViewport({ scale });
 
@@ -163,7 +142,7 @@ export default function PdfEditor() {
       canvas.height = Math.floor(viewport.height);
       setCanvasDims({ width: canvas.width, height: canvas.height });
 
-      // ⚠️ TS 타입 경고 회피용 캐스팅 (RenderParameters)
+      // TS 타입 경고 회피용 캐스팅
       const params = { canvasContext: ctx as any, viewport } as any;
       const task = (page as any).render(params) as any;
       renderTaskRef.current = task as RenderTaskType;
@@ -185,14 +164,15 @@ export default function PdfEditor() {
   const addOverlay = (type: OverlayType) => {
     if (!pdfDoc) return;
     const defaults: Record<OverlayType, { wPct: number; hPct: number; content?: string }> = {
-      textbox:    { wPct: 0.4,  hPct: 0.15, content: '텍스트박스' },
-      button:     { wPct: 0.3,  hPct: 0.10, content: '버튼' },
-      text:       { wPct: 0.3,  hPct: 0.10, content: '텍스트' },
-      checkbox:   { wPct: 0.08, hPct: 0.08, content: '체크 박스' },
-      radio:      { wPct: 0.08, hPct: 0.08, content: '라디오 버튼' },
-      circleSlash:{ wPct: 0.12, hPct: 0.12, content: '🚫' },
+      textbox:    { wPct: 0.32, hPct: 0.12, content: '텍스트박스' },
+      button:     { wPct: 0.26, hPct: 0.09, content: '버튼' },
+      text:       { wPct: 0.26, hPct: 0.09, content: '텍스트' },
+      checkbox:   { wPct: 0.06, hPct: 0.06, content: '체크 박스' }, // 정사각
+      radio:      { wPct: 0.06, hPct: 0.06, content: '라디오 버튼' }, // 정사각
+      circleSlash:{ wPct: 0.06, hPct: 0.06, content: '🚫' },          // 정사각
     };
-    const { wPct, hPct, content } = defaults[type];
+    let { wPct, hPct, content } = defaults[type];
+    if (isSquareType(type)) { const s = Math.min(wPct, hPct); wPct = s; hPct = s; }
 
     setOverlays(prev => ([
       ...prev,
@@ -211,7 +191,6 @@ export default function PdfEditor() {
       },
     ]));
 
-    // ✅ 기존에 요청하셨던 "버튼 추가 시 주석"(로그)
     console.log(`페이지 ${currentPage}에 ${type} 오버레이 추가됨 - change 상태가 'Y'로 업데이트됩니다.`);
   };
 
@@ -224,16 +203,21 @@ export default function PdfEditor() {
   };
 
   const updateOverlaySizeAndPosition = (id: string, xPct: number, yPct: number, wPct: number, hPct: number) => {
-    setOverlays(prev => prev.map(ov => ov.id === id ? {
-      ...ov,
-      xPct: Math.max(0, Math.min(1, xPct)),
-      yPct: Math.max(0, Math.min(1, yPct)),
-      wPct: Math.max(0.01, Math.min(1, wPct)),
-      hPct: Math.max(0.01, Math.min(1, hPct)),
-    } : ov));
+    setOverlays(prev => prev.map(ov => {
+      if (ov.id !== id) return ov;
+      let nw = Math.max(0.01, Math.min(1, wPct));
+      let nh = Math.max(0.01, Math.min(1, hPct));
+      if (isSquareType(ov.type)) { const s = Math.min(nw, nh); nw = s; nh = s; }
+      return {
+        ...ov,
+        xPct: Math.max(0, Math.min(1, xPct)),
+        yPct: Math.max(0, Math.min(1, yPct)),
+        wPct: nw,
+        hPct: nh,
+      };
+    }));
   };
 
-  // 체크/라디오 상태 변경 로그도 복원
   const handleCheckboxChange = (id: string, checked: boolean) => {
     setOverlays(prev => prev.map(ov => ov.id === id ? { ...ov, checked } : ov));
     console.log(`체크박스 ${id} 상태 변경: ${checked ? 'checked' : 'unchecked'}`);
@@ -318,25 +302,17 @@ export default function PdfEditor() {
           hPct: ov.hPct,
         };
         switch (ov.type) {
-          case 'textbox':
-            return { ...base, type: 'text', text: ov.content || '텍스트', fontSize: 14, color: '#333333' };
-          case 'button':
-            return { ...base, text: ov.content || '버튼', backgroundColor: '#f0f0f0', borderColor: '#888888', borderRadius: 4 };
-          case 'text':
-            return { ...base, text: ov.content || '텍스트', fontSize: 14, color: '#000000' };
-          case 'checkbox':
-            return { ...base, checked: ov.checked || false, size: Math.min(base.width, base.height) };
-          case 'radio':
-            return { ...base, checked: ov.checked || false, size: Math.min(base.width, base.height) };
-          case 'circleSlash':
-            return { ...base, symbol: '🚫', fontSize: 24, color: '#ff0000' };
-          default:
-            return base;
+          case 'textbox':   return { ...base, type: 'text', text: ov.content || '텍스트', fontSize: 14, color: '#333333' };
+          case 'button':    return { ...base, text: ov.content || '버튼', backgroundColor: '#f0f0f0', borderColor: '#888888', borderRadius: 4 };
+          case 'text':      return { ...base, text: ov.content || '텍스트', fontSize: 14, color: '#000000' };
+          case 'checkbox':  return { ...base, checked: ov.checked || false, size: Math.min(base.width, base.height) };
+          case 'radio':     return { ...base, checked: ov.checked || false, size: Math.min(base.width, base.height) };
+          case 'circleSlash': return { ...base, symbol: '🚫', fontSize: 24, color: '#ff0000' };
+          default:          return base;
         }
       }),
     };
   };
-
 
   const generateAllPagesJsonFormat = () => {
     if (!pdfDoc) return null;
@@ -361,8 +337,6 @@ export default function PdfEditor() {
     const out = { creationDate: metadata.creationDate, user: metadata.user, department: metadata.department, currentPage, pageData: pageFormat };
     console.log(`페이지 ${currentPage} JSON Format (메타데이터 포함, isChange 필드 포함):`, out);
     console.log(`페이지 ${currentPage} 변경 상태: ${pageFormat.isChange === 'Y' ? '변경됨' : '변경 없음'} (${pageFormat.isChange})`);
-
-    // ✅ 좌표 세부 로그(퍼센트+픽셀)
     if (VERBOSE) logCurrentPageOverlayCoords();
   };
 
@@ -413,42 +387,46 @@ export default function PdfEditor() {
         const baseH = pageData.height as number; // 해당 페이지 캔버스 높이
 
         pageData.components.forEach((comp: any) => {
-          const x = (comp.x / baseW) * pageW;
-          const y = pageH - (comp.y / baseH) * pageH; // 좌하 원점 변환
-          const w = (comp.width / baseW) * pageW;
-          const h = (comp.height / baseH) * pageH;
+          const w = (comp.wPct ?? comp.width / baseW) * pageW;
+          const h = (comp.hPct ?? comp.height / baseH) * pageH;
+          const x = (comp.xPct ?? comp.x / baseW) * pageW;
+          const y = pageH - ((comp.yPct ?? comp.y / baseH) * pageH + h); // 좌하 원점 변환
 
           switch (comp.type) {
             case 'textbox':
             case 'text': {
               page.drawRectangle({ x, y, width: w, height: h, borderColor: rgb(1, 0, 0), borderWidth: 2 });
-              const txt = convertToSafeText(comp.text ?? comp.content ?? 'Text');
-              page.drawText(txt, { x: x + w * 0.1, y: y + h * 0.2, size: Math.min(12, h * 0.6), font: helveticaFont, color: rgb(0, 0, 0) });
+              const txt  = convertToSafeText(comp.text ?? comp.content ?? 'Text');
+              const tSz  = Math.min(12, h * 0.6);
+              page.drawText(txt, { x: x + w * 0.1, y: y + (h - tSz) / 2, size: tSz, font: helveticaFont, color: rgb(0,0,0) });
               break;
             }
             case 'button': {
               page.drawRectangle({ x, y, width: w, height: h, borderColor: rgb(1, 0, 0), borderWidth: 2 });
               const label = convertToSafeText(comp.text ?? comp.content ?? 'Button');
-              const size = Math.min(12, h * 0.4);
-              const textWidth = helveticaFont.widthOfTextAtSize(label, size);
-              page.drawText(label, { x: x + (w - textWidth) / 2, y: y + h / 2 + size * 0.3, size, font: helveticaFont, color: rgb(0, 0, 0) });
+              const bSz   = Math.min(12, h * 0.4);
+              const tw    = helveticaFont.widthOfTextAtSize(label, bSz);
+              page.drawText(label, { x: x + (w - tw) / 2, y: y + (h - bSz) / 2, size: bSz, font: helveticaFont, color: rgb(0,0,0) });
               break;
             }
             case 'checkbox': {
-              const s = Math.min(w, h);
-              page.drawRectangle({ x, y, width: s, height: s, borderColor: rgb(1, 0, 0), borderWidth: 2 });
-              if (comp.checked) page.drawText('✓', { x: x + s * 0.25, y: y + s * 0.15, size: s * 0.7, font: helveticaFont, color: rgb(0, 0, 0) });
+              const scale = 0.8; const s = Math.min(w, h) * scale;
+              const ix = x + (w - s) / 2; const iy = y + (h - s) / 2;
+              page.drawRectangle({ x: ix, y: iy, width: s, height: s, borderColor: rgb(1, 0, 0), borderWidth: 2 });
+              if (comp.checked) page.drawText('✓', { x: ix + s * 0.25, y: iy + s * 0.15, size: s * 0.7, font: helveticaFont, color: rgb(0, 0, 0) });
               break;
             }
             case 'radio': {
-              const s = Math.min(w, h);
-              page.drawCircle({ x: x + s / 2, y: y + s / 2, size: s / 2, borderColor: rgb(1, 0, 0), borderWidth: 2 });
-              if (comp.checked) page.drawCircle({ x: x + s / 2, y: y + s / 2, size: s / 3, color: rgb(0, 0, 0) });
+              const scale = 0.8; const s = Math.min(w, h) * scale; const cx = x + w / 2; const cy = y + h / 2;
+              page.drawCircle({ x: cx, y: cy, size: s / 2, borderColor: rgb(1, 0, 0), borderWidth: 2 });
+              if (comp.checked) page.drawCircle({ x: cx, y: cy, size: s / 3, color: rgb(0, 0, 0) });
               break;
             }
             case 'circleSlash': {
-              const size = Math.min(w, h) * 0.6;
-              page.drawText('X', { x: x + w / 2 - size * 0.4, y: y + h / 2, size, font: helveticaFont, color: rgb(1, 0, 0) });
+              const scale = 0.8; const s = Math.min(w, h) * scale; const cx = x + w / 2; const cy = y + h / 2; const r = s / 2;
+              page.drawCircle({ x: cx, y: cy, size: r, borderColor: rgb(1, 0, 0), borderWidth: Math.max(2, s * 0.08) });
+              const slashInset = r * 0.6; const sx1 = cx - slashInset; const sy1 = cy + slashInset; const sx2 = cx + slashInset; const sy2 = cy - slashInset;
+              page.drawLine({ start: { x: sx1, y: sy1 }, end: { x: sx2, y: sy2 }, thickness: Math.max(2, s * 0.12), color: rgb(1, 0, 0) });
               break;
             }
           }
@@ -474,18 +452,37 @@ export default function PdfEditor() {
   const renderOverlayContent = (ov: OverlayItem) => {
     if (ov.type === 'textbox' && ov.isTextOnly) {
       return (
-        <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 4, fontSize: '14px', color: '#333', cursor: 'pointer', userSelect: 'none' }} onDoubleClick={() => handleTextDoubleClick(ov.id)} title="더블클릭하여 편집">{ov.content || '텍스트'}</div>
+        <div
+          style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 4, fontSize: '14px', color: '#333', cursor: 'pointer', userSelect: 'none' }}
+          onDoubleClick={() => handleTextDoubleClick(ov.id)}
+          title="더블클릭하여 편집"
+        >
+          {ov.content || '텍스트'}
+        </div>
       );
     }
     if (ov.type === 'textbox' && ov.isEditing) {
       return (
-        <input type="text" defaultValue={ov.content || ''} style={{ width: '100%', height: '100%', border: 'none', outline: 'none', padding: '4px', fontSize: '14px', textAlign: 'center' }} autoFocus onBlur={e => handleTextEditComplete(ov.id, e.target.value)} onKeyDown={e => { if (e.key === 'Enter') handleTextEditComplete(ov.id, (e.currentTarget as HTMLInputElement).value); }} />
+        <input
+          type="text"
+          defaultValue={ov.content || ''}
+          style={{ width: '100%', height: '100%', border: 'none', outline: 'none', padding: '4px', fontSize: '14px', textAlign: 'center' }}
+          autoFocus
+          onBlur={e => handleTextEditComplete(ov.id, e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter') handleTextEditComplete(ov.id, (e.currentTarget as HTMLInputElement).value); }}
+        />
       );
     }
     switch (ov.type) {
       case 'textbox':
         return (
-          <div style={{ width: '100%', height: '100%', background: 'rgba(255,255,255,0.9)', border: '1px dashed #555', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 4, cursor: 'pointer' }} onClick={() => toggleEditMode(ov.id)} title="클릭하여 편집">{ov.content}</div>
+          <div
+            style={{ width: '100%', height: '100%', background: 'rgba(255,255,255,0.9)', border: '1px dashed #555', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 4, cursor: 'pointer' }}
+            onClick={() => toggleEditMode(ov.id)}
+            title="클릭하여 편집"
+          >
+            {ov.content}
+          </div>
         );
       case 'button':
         return (<button style={{ width: '100%', height: '100%', background: '#f0f0f0', border: '1px solid #888', borderRadius: 4 }}>{ov.content || '버튼'}</button>);
@@ -508,6 +505,17 @@ export default function PdfEditor() {
       default:
         return <div>{ov.id}</div>;
     }
+  };
+
+  // Rnd에 전달할 정사각 보정 사이즈 (표시용)
+  const getRndSize = (ov: OverlayItem) => {
+    const w = ov.wPct * canvasDims.width;
+    const h = ov.hPct * canvasDims.height;
+    if (isSquareType(ov.type)) {
+      const s = Math.min(w, h);
+      return { width: s, height: s };
+    }
+    return { width: w, height: h };
   };
 
   // -------------------------------------------------------------------------
@@ -562,61 +570,61 @@ export default function PdfEditor() {
             <div style={{ position: 'relative', width: canvasDims.width, height: canvasDims.height }}>
               <canvas ref={canvasRef} style={{ width: '100%', height: '100%', display: 'block', backgroundColor: '#ffffff' }} />
               <div style={{ position: 'absolute', inset: 0 }}>
-                {overlays.filter(ov => ov.page === currentPage).map(ov => (
-                  <Rnd
-                    key={ov.id}
-                    size={{ width: ov.wPct * canvasDims.width, height: ov.hPct * canvasDims.height }}
-                    position={{ x: ov.xPct * canvasDims.width, y: ov.yPct * canvasDims.height }}
-                    bounds="parent"
-                    onDragStop={(_e, d) => {
-                      const newX = d.x / canvasDims.width;
-                      const newY = d.y / canvasDims.height;
-
-                      if (VERBOSE) {
-                        console.log('[DRAG]', ov.id, {
-                          pct: { x: newX, y: newY, w: ov.wPct, h: ov.hPct },
-                          px:  {
-                            x: Math.round(newX * canvasDims.width),
-                            y: Math.round(newY * canvasDims.height),
-                            w: Math.round(ov.wPct * canvasDims.width),
-                            h: Math.round(ov.hPct * canvasDims.height),
-                          },
-                        });
-                      }
-
-                      updateOverlayPosition(ov.id, newX, newY);
-                    }}
-
-                    onResizeStop={(_e, _dir, ref, _delta, position) => {
-                      const newX = position.x / canvasDims.width;
-                      const newY = position.y / canvasDims.height;
-                      const newW = ref.offsetWidth / canvasDims.width;
-                      const newH = ref.offsetHeight / canvasDims.height;
-
-                      if (VERBOSE) {
-                        console.log('[RESIZE]', ov.id, {
-                          pct: { x: newX, y: newY, w: newW, h: newH },
-                          px:  {
-                            x: Math.round(newX * canvasDims.width),
-                            y: Math.round(newY * canvasDims.height),
-                            w: Math.round(newW * canvasDims.width),
-                            h: Math.round(newH * canvasDims.height),
-                          },
-                        });
-                      }
-
-                      updateOverlaySizeAndPosition(ov.id, newX, newY, newW, newH);
-                    }}
-
-                    style={{ border: ov.isTextOnly ? 'none' : '1px dashed #333', backgroundColor: ov.isTextOnly ? 'transparent' : 'rgba(255,255,0,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}
-                    disableDragging={ov.isTextOnly}
-                    // disableResizing={ov.isTextOnly}
-                    enableResizing={!ov.isTextOnly}
-                  >
-                    {/* 체크/라디오 핸들러에서 로그가 찍힙니다 */}
-                    {renderOverlayContent(ov)}
-                  </Rnd>
-                ))}
+                {overlays.filter(ov => ov.page === currentPage).map(ov => {
+                  const size = getRndSize(ov);
+                  const isSq = isSquareType(ov.type);
+                  return (
+                    <Rnd
+                      key={ov.id}
+                      size={size}
+                      position={{ x: ov.xPct * canvasDims.width, y: ov.yPct * canvasDims.height }}
+                      bounds="parent"
+                      lockAspectRatio={isSq ? 1 : undefined}
+                      minWidth={isSq ? 20 : 16}
+                      minHeight={isSq ? 20 : 16}
+                      onDragStop={(_e, d) => {
+                        const newX = d.x / canvasDims.width;
+                        const newY = d.y / canvasDims.height;
+                        if (VERBOSE) {
+                          console.log('[DRAG]', ov.id, {
+                            pct: { x: newX, y: newY, w: ov.wPct, h: ov.hPct },
+                            px:  {
+                              x: Math.round(newX * canvasDims.width),
+                              y: Math.round(newY * canvasDims.height),
+                              w: Math.round(ov.wPct * canvasDims.width),
+                              h: Math.round(ov.hPct * canvasDims.height),
+                            },
+                          });
+                        }
+                        updateOverlayPosition(ov.id, newX, newY);
+                      }}
+                      onResizeStop={(_e, _dir, ref, _delta, position) => {
+                        const newX = position.x / canvasDims.width;
+                        const newY = position.y / canvasDims.height;
+                        let newW = ref.offsetWidth / canvasDims.width;
+                        let newH = ref.offsetHeight / canvasDims.height;
+                        if (isSq) { const s = Math.min(newW, newH); newW = s; newH = s; }
+                        if (VERBOSE) {
+                          console.log('[RESIZE]', ov.id, {
+                            pct: { x: newX, y: newY, w: newW, h: newH },
+                            px:  {
+                              x: Math.round(newX * canvasDims.width),
+                              y: Math.round(newY * canvasDims.height),
+                              w: Math.round(newW * canvasDims.width),
+                              h: Math.round(newH * canvasDims.height),
+                            },
+                          });
+                        }
+                        updateOverlaySizeAndPosition(ov.id, newX, newY, newW, newH);
+                      }}
+                      style={{ border: ov.isTextOnly ? 'none' : '1px dashed #333', backgroundColor: ov.isTextOnly ? 'transparent' : 'rgba(255,255,0,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}
+                      disableDragging={ov.isTextOnly}
+                      enableResizing={!ov.isTextOnly}
+                    >
+                      {renderOverlayContent(ov)}
+                    </Rnd>
+                  );
+                })}
               </div>
             </div>
           </div>
