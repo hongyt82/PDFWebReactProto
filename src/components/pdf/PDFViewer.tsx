@@ -5,10 +5,11 @@ import { Rnd } from 'react-rnd';
 import workerSrc from 'pdfjs-dist/build/pdf.worker.mjs?url';
 
 /**
- * PdfViewer (Vite / Offline-Ready, 로컬 CMAP + 라이브러리 워커)
+ * PdfViewer (Vite / Offline-Ready, 로컬 CMAP + 라이브러리 워커 + JSON 자동 복원)
  * ---------------------------------------------------------------------------
  * 단일 페이지 PDF 뷰어. 캔버스에 한 페이지씩 렌더링하고, 간단한 오버레이 박스를
- * 배치/편집할 수 있습니다. (저장/내보내기 기능은 에디터에 포함)
+ * 배치/편집할 수 있습니다. 또한 PDF 로드 직후 이전에 저장한 JSON 오버레이를
+ * 자동/수동으로 복원할 수 있습니다.
  *
  * ✅ 오프라인(인터넷 단절) 환경 대응
  *   - pdf.js 워커: 라이브러리 파일을 ?url 로 가져와 사용 (node_modules → URL 문자열)
@@ -20,6 +21,10 @@ import workerSrc from 'pdfjs-dist/build/pdf.worker.mjs?url';
  *
  * ✅ React 경고 제거
  *   - react-rnd 의 리사이즈 제어는 enableResizing 사용 (disableResizing 제거)
+ *
+ * ✅ JSON 오버레이 복원
+ *   - PDF 로드 후 자동으로 매칭 JSON 파일 선택 유도 (base_overlays.json)
+ *   - 메뉴에서 수동 복원 버튼 제공
  */
 
 // ---------------------------------------------------------------------------
@@ -42,6 +47,14 @@ interface OverlayItem {
   isEditing?: boolean;  // 편집 중 여부
   isTextOnly?: boolean; // 텍스트만 표시(드래그/리사이즈 비활성)
   checked?: boolean;    // 체크박스/라디오 상태
+}
+
+// JSON 복원용 타입
+interface RestoredOverlayItem {
+  type: OverlayType;
+  x: number; y: number; width: number; height: number;
+  content?: string; checked?: boolean;
+  xPct?: number; yPct?: number; wPct?: number; hPct?: number;
 }
 
 export default function PdfViewer() {
@@ -71,6 +84,7 @@ export default function PdfViewer() {
 
   // -------------------------------------------------------------------------
   // 파일 선택 → PDF 로드 (CMaps: '/pdfjs/cmaps/' 절대 경로)
+  //   - 로드 성공 후 JSON 자동 복원 안내 실행
   // -------------------------------------------------------------------------
   useEffect(() => {
     if (!file) { setPdfDoc(null); setNumPages(0); setCurrentPage(1); return; }
@@ -90,14 +104,16 @@ export default function PdfViewer() {
         setPdfDoc(doc);
         setNumPages(doc.numPages);
         setCurrentPage(1);
+        // PDF 로드 성공 후 자동 JSON 복원 안내
+        setTimeout(() => { if (file) void autoLoadJsonFile(file); }, 300);
       } catch (err) {
         console.error('[viewer] CMAP 포함 로드 실패, CMAP 없이 재시도:', err);
-        // CMAP 없이 재시도 (라틴만 있는 PDF는 이 경로로도 렌더 가능)
         try {
           const doc: PDFDocumentProxy = await (pdfjsLib as any).getDocument({ data: arrayBuffer }).promise;
           setPdfDoc(doc);
           setNumPages(doc.numPages);
           setCurrentPage(1);
+          setTimeout(() => { if (file) void autoLoadJsonFile(file); }, 300);
         } catch (err2) {
           console.error('[viewer] PDF 로드 실패:', err2);
           alert('PDF 로드에 실패했습니다. 콘솔 로그를 확인해주세요.');
@@ -224,6 +240,90 @@ export default function PdfViewer() {
   };
 
   // -------------------------------------------------------------------------
+  // JSON 오버레이 복원 (자동/수동)
+  // -------------------------------------------------------------------------
+  const loadOverlaysFromJsonFile = async (jsonFile: File) => {
+    try {
+      const text = await jsonFile.text();
+      const data = JSON.parse(text);
+      if (!Array.isArray(data?.pages)) {
+        alert('올바른 JSON Format 파일이 아닙니다.');
+        return;
+      }
+      const restored: OverlayItem[] = [];
+      data.pages.forEach((pageData: any) => {
+        if (!Array.isArray(pageData?.components)) return;
+        const W = pageData.width ?? canvasDims.width;
+        const H = pageData.height ?? canvasDims.height;
+        pageData.components.forEach((c: RestoredOverlayItem) => {
+          const xPct = c.xPct ?? (c.x / W);
+          const yPct = c.yPct ?? (c.y / H);
+          const wPct = c.wPct ?? (c.width / W);
+          const hPct = c.hPct ?? (c.height / H);
+          restored.push({
+            id: `${c.type}-${Date.now()}-${Math.random()}`,
+            type: c.type,
+            xPct: Math.max(0, Math.min(1, xPct)),
+            yPct: Math.max(0, Math.min(1, yPct)),
+            wPct: Math.max(0.01, Math.min(1, wPct)),
+            hPct: Math.max(0.01, Math.min(1, hPct)),
+            page: (pageData.page as number) ?? 1,
+            content: (c as any).text ?? c.content,
+            isEditing: false,
+            isTextOnly: true,
+            checked: c.checked ?? false,
+          });
+        });
+      });
+      setOverlays(restored);
+      alert(`오버레이 ${restored.length}개가 복원되었습니다.`);
+    } catch (e) {
+      console.error('JSON 파일 로드 오류:', e);
+      alert('JSON 파일 로드 중 오류가 발생했습니다.');
+    }
+  };
+
+  const loadOverlaysFromJson = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json';
+    input.onchange = async (e) => {
+      const jf = (e.target as HTMLInputElement).files?.[0];
+      if (jf) await loadOverlaysFromJsonFile(jf);
+    };
+    input.click();
+  };
+
+  const autoLoadJsonFile = async (pdfFile: File) => {
+    try {
+      const base = pdfFile.name.replace(/\.pdf$/i, '');
+      const jsonFileName = `${base}_overlays.json`;
+      const should = confirm(
+        `PDF "${pdfFile.name}"이 로드되었습니다.\n\n` +
+        `오버레이를 복원하시겠습니까?\n` +
+        `JSON 파일명 예시: ${jsonFileName}\n\n` +
+        `확인을 누르면 JSON 파일 선택 창이 열립니다.`
+      );
+      if (!should) return;
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.json';
+      input.onchange = async (e) => {
+        const jf = (e.target as HTMLInputElement).files?.[0];
+        if (!jf) return;
+        if (jf.name.includes(base) && jf.name.includes('_overlays.json')) {
+          await loadOverlaysFromJsonFile(jf);
+        } else {
+          alert(`PDF 파일과 매칭되는 JSON 파일을 선택해주세요.\n예상: ${jsonFileName}\n선택: ${jf.name}`);
+        }
+      };
+      input.click();
+    } catch (e) {
+      console.error('자동 JSON 로드 오류:', e);
+    }
+  };
+
+  // -------------------------------------------------------------------------
   // 네비게이션
   // -------------------------------------------------------------------------
   const handlePrev = () => setCurrentPage(prev => Math.max(prev - 1, 1));
@@ -328,9 +428,17 @@ export default function PdfViewer() {
             <label htmlFor="pdf-viewer-file-input" style={{ display: 'block', width: '100%', padding: '8px 12px', textAlign: 'left', cursor: 'pointer' }}>
               PDF 가져오기
             </label>
-            {/*<div style={{ padding: '8px 12px', fontSize: 12, color: '#666', borderTop: '1px solid #e0e0e0', backgroundColor: '#f9f9f9' }}>
-              💡 CMaps는 <code>public/pdfjs/cmaps/</code> 에 배치되어 있어야 CJK 문자가 정확히 렌더링됩니다.
-            </div>*/}
+            <button
+              onClick={loadOverlaysFromJson}
+              disabled={!pdfDoc}
+              style={{ display: 'block', width: '100%', padding: '8px 12px', textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', opacity: !pdfDoc ? 0.5 : 1 }}
+              title="수동으로 JSON 파일을 선택하여 오버레이 복원"
+            >
+              오버레이 복원 (수동)
+            </button>
+            <div style={{ padding: '8px 12px', fontSize: 12, color: '#666', borderTop: '1px solid #e0e0e0', backgroundColor: '#f9f9f9' }}>
+              💡 PDF 로드 시 자동으로 JSON 파일 선택 창이 열립니다
+            </div>
           </div>
         )}
 
@@ -403,8 +511,8 @@ export default function PdfViewer() {
                       justifyContent: 'center',
                       overflow: 'hidden',
                     }}
-                    disableDragging={ov.isTextOnly}   // ✅ 지원되는 prop
-                    enableResizing={!ov.isTextOnly}   // ✅ 경고 없이 리사이즈 제어
+                    disableDragging={ov.isTextOnly}
+                    enableResizing={!ov.isTextOnly}
                   >
                     {renderOverlayContent(ov)}
                   </Rnd>
