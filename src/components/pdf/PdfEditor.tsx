@@ -297,8 +297,10 @@ export default function PdfEditor() {
   // -------------------------------------------------------------------------
   const generatePageJsonFormat = (pageNumber: number) => {
     if (!pdfDoc) return null;
+
     const pageOverlays = overlays.filter(ov => ov.page === pageNumber);
-    const pageFormat = {
+
+    return {
       page: pageNumber,
       width: canvasDims.width,
       height: canvasDims.height,
@@ -310,21 +312,31 @@ export default function PdfEditor() {
           y: Math.round(ov.yPct * canvasDims.height),
           width: Math.round(ov.wPct * canvasDims.width),
           height: Math.round(ov.hPct * canvasDims.height),
-          xPct: ov.xPct, yPct: ov.yPct, wPct: ov.wPct, hPct: ov.hPct,
+          xPct: ov.xPct,
+          yPct: ov.yPct,
+          wPct: ov.wPct,
+          hPct: ov.hPct,
         };
         switch (ov.type) {
-          case 'textbox': return { ...base, type: 'text', text: ov.content || '텍스트', fontSize: 14, color: '#333333' };
-          case 'button':  return { ...base, text: ov.content || '버튼', backgroundColor: '#f0f0f0', borderColor: '#888888', borderRadius: 4 };
-          case 'text':    return { ...base, text: ov.content || '텍스트', fontSize: 14, color: '#000000' };
-          case 'checkbox':return { ...base, checked: ov.checked || false, size: Math.min(base.width, base.height) };
-          case 'radio':   return { ...base, checked: ov.checked || false, size: Math.min(base.width, base.height) };
-          case 'circleSlash': return { ...base, symbol: '🚫', fontSize: 24, color: '#ff0000' };
-          default: return base;
+          case 'textbox':
+            return { ...base, type: 'text', text: ov.content || '텍스트', fontSize: 14, color: '#333333' };
+          case 'button':
+            return { ...base, text: ov.content || '버튼', backgroundColor: '#f0f0f0', borderColor: '#888888', borderRadius: 4 };
+          case 'text':
+            return { ...base, text: ov.content || '텍스트', fontSize: 14, color: '#000000' };
+          case 'checkbox':
+            return { ...base, checked: ov.checked || false, size: Math.min(base.width, base.height) };
+          case 'radio':
+            return { ...base, checked: ov.checked || false, size: Math.min(base.width, base.height) };
+          case 'circleSlash':
+            return { ...base, symbol: '🚫', fontSize: 24, color: '#ff0000' };
+          default:
+            return base;
         }
       }),
     };
-    return pageFormat;
   };
+
 
   const generateAllPagesJsonFormat = () => {
     if (!pdfDoc) return null;
