@@ -1,9 +1,11 @@
-// PdfEditorCanvas.tsx — Aspect-Fit, pct 일원화, "다른이름" 저장 복구
-// - 화면/JSON/PDF 모두 같은 기준(페이지 내부 사각형) 사용
-// - pdf.js 렌더: 균일 스케일(s) + 오프셋(offsetX/Y)
+// PdfEditorCanvas.tsx — Aspect-Fit, pct 일원화, "다른이름" 저장/복구, no-scroll, auto-scale
+// - 화면/JSON 모두 같은 기준(FIXED 720×1020 내부 사각형)
+// - pdf.js 렌더: 균일 스케일(s) + 오프셋(offsetX/Y) (DPR 반영)
 // - 편집 레이어: offset/size를 그대로 사용 (모든 좌표 pct↔px 변환은 이 레이어 기준)
+// - 뷰포트에 맞춰 초기부터 확대/축소(상한 없음) + 브라우저 스크롤 제거
+// - react-rnd의 drag/resize는 CSS scale에 맞게 scale prop 사용
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as pdfjsLib from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/types/src/pdf'
 import { Rnd } from 'react-rnd'
@@ -68,6 +70,26 @@ export default function PdfEditorCanvas() {
   const groupDragRef = useRef<{ active: boolean; anchorUid: string | null; startPxByUid: Record<string,{x:number;y:number}>; startAnchorPx: {x:number;y:number}|null }>({ active:false, anchorUid:null, startPxByUid:{}, startAnchorPx:null })
   const clipboardRef = useRef<OverlayItem[] | null>(null)
 
+  // ====== 전역 스크롤 제거 & 초기 스케일 계산을 위한 참조 ======
+  const headerRef = useRef<HTMLDivElement | null>(null)
+  const footerRef = useRef<HTMLDivElement | null>(null)
+  const [pageScale, setPageScale] = useState(1)
+
+  useLayoutEffect(() => {
+    const html = document.documentElement
+    const body = document.body
+    const prevHtmlH = html.style.height
+    const prevBodyH = body.style.height
+    const prevBodyM = body.style.margin
+    const prevBodyOv = body.style.overflow
+    html.style.height = '100%'
+    body.style.height = '100%'
+    body.style.margin = '0'
+    body.style.overflow = 'hidden' // 창 전체 스크롤 제거
+    return () => { html.style.height = prevHtmlH; body.style.height = prevBodyH; body.style.margin = prevBodyM; body.style.overflow = prevBodyOv }
+  }, [])
+
+  // worker
   useEffect(() => { ;(pdfjsLib as any).GlobalWorkerOptions.workerSrc = workerSrc }, [])
 
   // load PDF
@@ -117,6 +139,34 @@ export default function PdfEditorCanvas() {
     const onResize = () => void render()
     window.addEventListener('resize', onResize)
     return () => { window.removeEventListener('resize', onResize); if (renderTaskRef.current) { try { renderTaskRef.current.cancel() } catch {} renderTaskRef.current = null } }
+  }, [pdfDoc, currentPage])
+
+  // ====== 스케일 재계산 유틸 ======
+  const recalcScale = () => {
+    const tbH = headerRef.current?.offsetHeight ?? 0
+    const ftH = footerRef.current?.offsetHeight ?? 0
+    const verticalPadding = 16 * 2 // main padding
+    const availableH = window.innerHeight - tbH - ftH - verticalPadding - 2
+    const availableW = window.innerWidth - 16 * 2
+    const sH = availableH / FIXED_H
+    const sW = availableW / FIXED_W
+    setPageScale(Math.max(0.1, Math.min(sH, sW))) // 상한 제거(필요 시 , 2 같은 상한 추가 가능)
+  }
+
+  // 1) 레이아웃 직후 1회 + 다음 프레임 보정(초기 90→100 효과)
+  useLayoutEffect(() => {
+    recalcScale(); requestAnimationFrame(() => recalcScale())
+  }, [])
+
+  // 2) 리사이즈/헤더·푸터 높이 변화/PDF 변경마다 재계산
+  useEffect(() => {
+    const onResize = () => recalcScale()
+    window.addEventListener('resize', onResize)
+    const ro = new ResizeObserver(() => recalcScale())
+    if (headerRef.current) ro.observe(headerRef.current)
+    if (footerRef.current) ro.observe(footerRef.current)
+    recalcScale(); requestAnimationFrame(() => recalcScale())
+    return () => { window.removeEventListener('resize', onResize); ro.disconnect() }
   }, [pdfDoc, currentPage])
 
   // utils
@@ -334,6 +384,53 @@ export default function PdfEditorCanvas() {
   const distributeHorizontally = () => { const items=selectedInPage(); if (items.length<3) return; const sorted=[...items].sort((a,b)=>(toPx(a).x+toPx(a).w/2)-(toPx(b).x+toPx(b).w/2)); const centers=sorted.map(o=>toPx(o).x+toPx(o).w/2); const minC=centers[0], maxC=centers[centers.length-1]; const step=(maxC-minC)/(centers.length-1); sorted.forEach((o,i)=>{ if(i===0||i===sorted.length-1) return; const r=toPx(o); const cx=minC+step*i; applyRect(o.uid, cx - r.w/2, r.y, r.w, r.h) }) }
   const distributeVertically = () => { const items=selectedInPage(); if (items.length<3) return; const sorted=[...items].sort((a,b)=>(toPx(a).y+toPx(a).h/2)-(toPx(b).y+toPx(b).h/2)); const centers=sorted.map(o=>toPx(o).y+toPx(o).h/2); const minC=centers[0], maxC=centers[centers.length-1]; const step=(maxC-minC)/(centers.length-1); sorted.forEach((o,i)=>{ if(i===0||i===sorted.length-1) return; const r=toPx(o); const cy=minC+step*i; applyRect(o.uid, r.x, cy - r.h/2, r.w, r.h) }) }
 
+  // 크기 조정(선택 항목에 일괄 적용). factor>1 확대, <1 축소. 중심 유지 + 경계 클램프
+  const resizeSelected = (factor: number) => {
+    const items = overlays.filter(o => o.page === currentPage && selected.includes(o.uid))
+    if (items.length === 0) return
+
+    const minPx = 12
+    const minPctW = minPx / fit.drawW
+    const minPctH = minPx / fit.drawH
+
+    setOverlays(prev => prev.map(o => {
+      if (o.page !== currentPage || !selected.includes(o.uid)) return o
+
+      // ■ 정사각형 타입은 pct 기준으로 직접 스케일 (px→pct 왕복 오차 방지)
+      if (isSquareType(o.type)) {
+        const s = Math.min(o.wPct, o.hPct)
+        let newS = Math.max(Math.max(minPctW, minPctH), s * factor)
+        newS = Math.min(1, newS)
+        const cx = o.xPct + s / 2
+        const cy = o.yPct + s / 2
+        let nx = cx - newS / 2
+        let ny = cy - newS / 2
+        nx = Math.max(0, Math.min(1 - newS, nx))
+        ny = Math.max(0, Math.min(1 - newS, ny))
+        return { ...o, xPct: nx, yPct: ny, wPct: newS, hPct: newS }
+      }
+
+      // ■ 일반 사각형은 px 기반으로 스케일(중심 유지) 후 pct 변환
+      const r = toPx(o)
+      let newW = Math.max(minPx, r.w * factor)
+      let newH = Math.max(minPx, r.h * factor)
+      let nx = r.x + r.w / 2 - newW / 2
+      let ny = r.y + r.h / 2 - newH / 2
+      nx = Math.max(0, Math.min(fit.drawW - newW, nx))
+      ny = Math.max(0, Math.min(fit.drawH - newH, ny))
+      const wPct = newW / fit.drawW
+      const hPct = newH / fit.drawH
+      const xPct = nx / fit.drawW
+      const yPct = ny / fit.drawH
+      return {
+        ...o,
+        xPct: Math.max(0, Math.min(1 - wPct, xPct)),
+        yPct: Math.max(0, Math.min(1 - hPct, yPct)),
+        wPct, hPct,
+      }
+    }))
+  }
+
   // styles
   const btn: React.CSSProperties = { padding:'6px 10px', fontSize:12, border:'1px solid #ddd', borderRadius:6, background:'#fff', cursor:'pointer' }
   const btnPrimary: React.CSSProperties = { ...btn, background:'#1e90ff', color:'#fff', border:'none' }
@@ -343,9 +440,9 @@ export default function PdfEditorCanvas() {
   const dividerV: React.CSSProperties = { width:1, height:24, background:'#e0e0e0', margin:'0 8px' }
 
   return (
-    <div style={{ display:'flex', flexDirection:'column', height:'100vh' }}>
+    <div style={{ position:'fixed', inset:0, display:'flex', flexDirection:'column' }}>
       {/* Header */}
-      <div style={{ display:'flex', gap:12, alignItems:'center', borderBottom:'1px solid #e0e0e0', padding:8, flexWrap:'wrap' }}>
+      <div ref={headerRef} style={{ display:'flex', gap:12, alignItems:'center', borderBottom:'1px solid #e0e0e0', padding:8, flexWrap:'wrap', background:'#fafafa' }}>
         <div style={section}>
           <button style={btnPrimary} onClick={() => document.getElementById('pdfInput')?.click()}>PDF 불러오기</button>
           <input id="pdfInput" type="file" accept="application/pdf,.pdf" style={{ display:'none' }}
@@ -384,6 +481,13 @@ export default function PdfEditorCanvas() {
 
         <div style={dividerV} />
         <div style={section}>
+          <span style={{ fontSize:12, color:'#666' }}>크기:</span>
+          <button style={btn} onClick={() => resizeSelected(1.1)} disabled={selectedInPage().length===0}>+</button>
+          <button style={btn} onClick={() => resizeSelected(0.9)} disabled={selectedInPage().length===0}>-</button>
+        </div>
+
+        <div style={dividerV} />
+        <div style={section}>
           <button style={btnDanger} onClick={clearPage} disabled={!pdfDoc || overlays.filter(o=>o.page===currentPage).length===0}>현재 페이지 초기화</button>
           <button style={btnDanger} onClick={clearAll} disabled={!pdfDoc || overlays.length===0}>전체 초기화</button>
         </div>
@@ -391,45 +495,48 @@ export default function PdfEditorCanvas() {
         <div style={{ marginLeft:'auto', fontSize:12, color:'#666' }}>드래그로 선택(Shift/Ctrl/⌘ 토글) · Ctrl/⌘ + C/V/D · Delete · Ctrl/⌘ + A</div>
       </div>
 
-      {/* Main */}
-      <div style={{ flex:1, display:'flex', justifyContent:'center', alignItems:'flex-start', background:'#f5f5f5', padding:16, overflow:'auto' }}>
+      {/* Main (no internal scroll) */}
+      <div style={{ flex:1, display:'flex', justifyContent:'center', alignItems:'flex-start', background:'#f5f5f5', padding:16, overflow:'hidden' }}>
         {pdfDoc && (
-          <div style={{ position:'relative', width: FIXED_W, height: FIXED_H, background:'#fff', boxShadow:'0 4px 12px rgba(0,0,0,0.1)', borderRadius:8, border:'1px solid #e0e0e0' }}>
-            <canvas ref={canvasRef} style={{ width:'100%', height:'100%', display:'block', borderRadius:8 }} />
+          <div style={{ width: FIXED_W * pageScale, height: FIXED_H * pageScale, display:'flex', justifyContent:'center', alignItems:'flex-start' }}>
+            <div style={{ position:'relative', width: FIXED_W, height: FIXED_H, background:'#fff', boxShadow:'0 4px 12px rgba(0,0,0,0.1)', borderRadius:8, border:'1px solid #e0e0e0', transform:`scale(${pageScale})`, transformOrigin:'top left' }}>
+              <canvas ref={canvasRef} style={{ width:'100%', height:'100%', display:'block', borderRadius:8 }} />
 
-            {/* 편집 inner 레이어: 페이지 내부 사각형 */}
-            <div
-              ref={innerRef}
-              style={{ position:'absolute', left: fit.offsetX, top: fit.offsetY, width: fit.drawW, height: fit.drawH }}
-              onMouseDown={onInnerMouseDown}
-              onMouseMove={onInnerMouseMove}
-              onMouseUp={onInnerMouseUp}
-            >
-              {overlays.filter(o=>o.page===currentPage).map(ov => {
-                const r = toPx(ov); const isSel = selected.includes(ov.uid)
-                return (
-                  <Rnd key={ov.uid}
-                       size={{ width: r.w, height: r.h }}
-                       position={{ x: r.x, y: r.y }}
-                       bounds="parent"
-                       lockAspectRatio={isSquareType(ov.type) ? 1 : undefined}
-                       minWidth={isSquareType(ov.type) ? 20 : 16}
-                       minHeight={isSquareType(ov.type) ? 20 : 16}
-                       onMouseDown={(e) => onOverlayMouseDown(e as unknown as MouseEvent, ov.uid)}
-                       onDragStart={(e,d) => onOverlayDragStart(ov.uid, e, d)}
-                       onDrag={(e,d) => onOverlayDrag(ov.uid, e, d)}
-                       onDragStop={onOverlayDragStop}
-                       onResizeStop={(_e,_dir,ref,_delta,pos) => applyRect(ov.uid, pos.x, pos.y, ref.offsetWidth, ref.offsetHeight)}
-                       style={{ border: isSel ? '2px solid #1e90ff' : '1px dashed #d33', background: isSel ? 'rgba(30,144,255,0.12)' : 'rgba(255,0,0,0.06)', display:'flex', alignItems:'center', justifyContent:'center', overflow:'hidden' }}
-                  >
-                    {renderOverlayContent(ov)}
-                  </Rnd>
-                )
-              })}
+              {/* 편집 inner 레이어: 페이지 내부 사각형 */}
+              <div
+                ref={innerRef}
+                style={{ position:'absolute', left: fit.offsetX, top: fit.offsetY, width: fit.drawW, height: fit.drawH }}
+                onMouseDown={onInnerMouseDown}
+                onMouseMove={onInnerMouseMove}
+                onMouseUp={onInnerMouseUp}
+              >
+                {overlays.filter(o=>o.page===currentPage).map(ov => {
+                  const r = toPx(ov); const isSel = selected.includes(ov.uid)
+                  return (
+                    <Rnd key={ov.uid}
+                         size={{ width: r.w, height: r.h }}
+                         position={{ x: r.x, y: r.y }}
+                         bounds="parent"
+                         scale={pageScale}
+                         lockAspectRatio={isSquareType(ov.type) ? 1 : undefined}
+                         minWidth={isSquareType(ov.type) ? 20 : 16}
+                         minHeight={isSquareType(ov.type) ? 20 : 16}
+                         onMouseDown={(e) => onOverlayMouseDown(e as unknown as MouseEvent, ov.uid)}
+                         onDragStart={(e,d) => onOverlayDragStart(ov.uid, e, d)}
+                         onDrag={(e,d) => onOverlayDrag(ov.uid, e, d)}
+                         onDragStop={onOverlayDragStop}
+                         onResizeStop={(_e,_dir,ref,_delta,pos) => applyRect(ov.uid, pos.x, pos.y, ref.offsetWidth, ref.offsetHeight)}
+                         style={{ border: isSel ? '2px solid #1e90ff' : '1px dashed #d33', background: isSel ? 'rgba(30,144,255,0.12)' : 'rgba(255,0,0,0.06)', display:'flex', alignItems:'center', justifyContent:'center', overflow:'hidden', boxSizing:'border-box' }}
+                    >
+                      {renderOverlayContent(ov)}
+                    </Rnd>
+                  )
+                })}
 
-              {isMarquee && (
-                <div style={{ position:'absolute', left: marquee.x, top: marquee.y, width: marquee.w, height: marquee.h, border:'1px dashed #1e90ff', background:'rgba(30,144,255,0.12)', pointerEvents:'none' }} />
-              )}
+                {isMarquee && (
+                  <div style={{ position:'absolute', left: marquee.x, top: marquee.y, width: marquee.w, height: marquee.h, border:'1px dashed #1e90ff', background:'rgba(30,144,255,0.12)', pointerEvents:'none' }} />
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -437,7 +544,7 @@ export default function PdfEditorCanvas() {
 
       {/* Footer */}
       {pdfDoc && (
-        <div style={{ display:'flex', alignItems:'center', gap:12, padding:8, borderTop:'1px solid #e0e0e0' }}>
+        <div ref={footerRef} style={{ display:'flex', alignItems:'center', gap:12, padding:8, borderTop:'1px solid #e0e0e0', background:'#fafafa' }}>
           <button onClick={() => setCurrentPage(p=>Math.max(1,p-1))} disabled={currentPage<=1}>이전 페이지</button>
           <span style={{ minWidth:60, textAlign:'center' }}>{currentPage} / {numPages}</span>
           <button onClick={() => setCurrentPage(p=>Math.min(numPages,p+1))} disabled={currentPage>=numPages}>다음 페이지</button>

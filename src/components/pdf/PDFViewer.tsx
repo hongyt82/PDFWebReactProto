@@ -1,10 +1,11 @@
-// PDFViewerCanvas.tsx — Aspect-Fit, pct 일원화 + NotoSansKR 전체 임베드(서브셋 끔)
-// - pdf.js 렌더: 균일 스케일(s) + 오프셋(offsetX/Y)
-// - 입력 UI: offset/size가 적용된 inner 레이어 위에 배치
+// PDFViewerCanvas.tsx — Aspect-Fit, no-scroll, pct-coords, NotoSansKR full-embed
+// - 화면 비율 자동 계산(툴바/푸터 반영) + 브라우저 스크롤 제거
+// - pdf.js: 균일 스케일(s) + 오프셋(offsetX/Y)로 캔버스 렌더
+// - 입력 UI: fit(drawW/H, offsetX/Y) 기준으로 %→px 변환하여 배치
 // - JSON 저장/복원: pct 신뢰, BASE=720x1020
-// - 폰트: public/fonts/NotoSansKR-Regular.ttf 를 정적 URL로 임베드 (subset:false)
+// - 폰트: public/fonts/NotoSansKR-Regular.ttf 정적 URL 임베드(subset:false)
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as pdfjsLib from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/types/src/pdf'
 import workerSrc from 'pdfjs-dist/build/pdf.worker.mjs?url'
@@ -65,6 +66,28 @@ export default function PDFViewerCanvas() {
 
   // Aspect-Fit 결과를 state로 관리
   const [fit, setFit] = useState({ drawW: BASE_W, drawH: BASE_H, offsetX: 0, offsetY: 0 })
+
+  // ====== 전역 스크롤 제거(별도 CSS 파일 없이) ======
+  useLayoutEffect(() => {
+    const html = document.documentElement
+    const body = document.body
+    const prevHtmlH = html.style.height
+    const prevBodyH = body.style.height
+    const prevBodyM = body.style.margin
+    const prevBodyOv = body.style.overflow
+
+    html.style.height = '100%'
+    body.style.height = '100%'
+    body.style.margin = '0'
+    body.style.overflow = 'hidden' // 창 전체 스크롤 제거
+
+    return () => {
+      html.style.height = prevHtmlH
+      body.style.height = prevBodyH
+      body.style.margin = prevBodyM
+      body.style.overflow = prevBodyOv
+    }
+  }, [])
 
   // worker
   useEffect(() => { ;(pdfjsLib as any).GlobalWorkerOptions.workerSrc = workerSrc }, [])
@@ -200,7 +223,7 @@ export default function PDFViewerCanvas() {
       const pdfDocLib = await PDFDocument.load(arrayBuffer)
       pdfDocLib.registerFontkit(fontkit)
 
-      // ✅ 전체 임베드(서브셋 끔): 화면 누락/깨짐 방지
+      // ✅ 전체 임베드(서브셋 끔)
       let unicodeFont: any | undefined
       try {
         const res = await fetch(NotoUrl)
@@ -213,7 +236,6 @@ export default function PDFViewerCanvas() {
 
       const data = buildFilledJson(); if (!data) return
 
-      // forEach → for...of 로 변경(서명 이미지 임베드에서 await 사용 가능)
       for (const pg of data.pages as any[]) {
         const page = pdfDocLib.getPage((pg.page as number) - 1)
         const pageW = page.getWidth(), pageH = page.getHeight()
@@ -227,11 +249,9 @@ export default function PDFViewerCanvas() {
 
           switch (c.type) {
             case 'textbox': {
-              // 테두리: 달력과 동일(연회색 0.5pt)
               page.drawRectangle({ x, y, width: w, height: h, borderColor: BOX_BORDER_COLOR, borderWidth: BOX_BORDER_W })
               const txt = String(c.value ?? '')
               if (txt) {
-                // textarea처럼 여러 줄 렌더링 (개행 + 자동줄바꿈)
                 const padding = Math.max(2, Math.min(6, h * 0.06))
                 const size = Math.min(14, h * 0.36)
                 const lineHeight = size * 1.25
@@ -432,6 +452,7 @@ export default function PDFViewerCanvas() {
               padding: '6px',
               resize: 'none',
               overflow: 'hidden', // 스크롤 숨김
+              boxSizing: 'border-box',
             }}
           />
         )
@@ -454,21 +475,38 @@ export default function PDFViewerCanvas() {
     }
   }
 
-  // viewport-fit 스케일(시각용)
-  useEffect(() => {
-    const calc = () => {
-      const tbH = toolbarRef.current?.offsetHeight ?? 0
-      const ftH = footerRef.current?.offsetHeight ?? 0
-      const verticalPadding = 16 * 2
-      const availableH = window.innerHeight - tbH - ftH - verticalPadding - 2
-      const availableW = window.innerWidth - 16 * 2
-      const sH = availableH / BASE_H
-      const sW = availableW / BASE_W
-      setPageScale(Math.max(0.1, Math.min(sH, sW, 1)))
-    }
-    calc(); window.addEventListener('resize', calc)
-    return () => window.removeEventListener('resize', calc)
+  // ====== 스케일 재계산 유틸 ======
+  const recalcScale = () => {
+    const tbH = toolbarRef.current?.offsetHeight ?? 0
+    const ftH = footerRef.current?.offsetHeight ?? 0
+    const verticalPadding = 16 * 2
+    const availableH = window.innerHeight - tbH - ftH - verticalPadding - 2
+    const availableW = window.innerWidth - 16 * 2
+    const sH = availableH / BASE_H
+    const sW = availableW / BASE_W
+    setPageScale(Math.max(0.1, Math.min(sH, sW)))
+  }
+
+  // 1) 레이아웃 직후 1회 + 다음 프레임 보정(초기 90→100 효과)
+  useLayoutEffect(() => {
+    recalcScale()
+    requestAnimationFrame(() => recalcScale())
   }, [])
+
+  // 2) 리사이즈/툴바·푸터 높이 변화/PDF 변경마다 재계산
+  useEffect(() => {
+    const onResize = () => recalcScale()
+    window.addEventListener('resize', onResize)
+
+    const ro = new ResizeObserver(() => recalcScale())
+    if (toolbarRef.current) ro.observe(toolbarRef.current)
+    if (footerRef.current) ro.observe(footerRef.current)
+
+    recalcScale()
+    requestAnimationFrame(() => recalcScale())
+
+    return () => { window.removeEventListener('resize', onResize); ro.disconnect() }
+  }, [pdfDoc, currentPage])
 
   return (
     <div style={{ position:'fixed', inset:0, display:'flex', flexDirection:'column' }}>
@@ -505,13 +543,13 @@ export default function PDFViewerCanvas() {
               {/* 입력 오버레이: Aspect-Fit 오프셋/사이즈 반영 */}
               <div style={{ position:'absolute', left: fit.offsetX, top: fit.offsetY, width: fit.drawW, height: fit.drawH }}>
                 {overlays.filter(o => o.page === currentPage).map(ov => {
-                  const w = ov.wPct * fit.drawW
-                  const h = ov.hPct * fit.drawH
-                  const x = ov.xPct * fit.drawW
-                  const y = ov.yPct * fit.drawH
+                  const w = Math.round(ov.wPct * fit.drawW)
+                  const h = Math.round(ov.hPct * fit.drawH)
+                  const x = Math.round(ov.xPct * fit.drawW)
+                  const y = Math.round(ov.yPct * fit.drawH)
                   const size = isSquareType(ov.type) ? Math.min(w, h) : undefined
                   return (
-                    <div key={ov.uid} style={{ position:'absolute', left:x, top:y, width: size ?? w, height: size ?? h, display:'flex', alignItems:'center', justifyContent:'center', border:'1px dashed #888', background:'rgba(255,255,255,0.3)' }}>
+                    <div key={ov.uid} style={{ position:'absolute', left:x, top:y, width: size ?? w, height: size ?? h, display:'flex', alignItems:'center', justifyContent:'center', border:'1px dashed #888', background:'rgba(255,255,255,0.3)', boxSizing:'border-box' }}>
                       {renderOverlay(ov)}
                     </div>
                   )
