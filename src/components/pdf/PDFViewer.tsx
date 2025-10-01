@@ -33,8 +33,9 @@ const BASE_W = 720
 const BASE_H = 1020
 const isSquareType = (t: OverlayType) => t === 'checkbox' || t === 'circleslash'
 
-const BOX_BORDER_COLOR = rgb(0.6, 0.6, 0.6);
-const BOX_BORDER_W = 0.5;
+// 공통 테두리(달력/텍스트박스/체크박스) 스타일
+const BOX_BORDER_COLOR = rgb(0.6, 0.6, 0.6)
+const BOX_BORDER_W = 0.5
 
 const getPageFit = (viewportW:number, viewportH:number, BW=BASE_W, BH=BASE_H) => {
   const s = Math.min(BW/viewportW, BH/viewportH)
@@ -211,218 +212,175 @@ export default function PDFViewerCanvas() {
       }
 
       const data = buildFilledJson(); if (!data) return
-      data.pages.forEach((pg:any) => {
+
+      // forEach → for...of 로 변경(서명 이미지 임베드에서 await 사용 가능)
+      for (const pg of data.pages as any[]) {
         const page = pdfDocLib.getPage((pg.page as number) - 1)
         const pageW = page.getWidth(), pageH = page.getHeight()
         if (debugFrame) page.drawRectangle({ x:0, y:0, width:pageW, height:pageH, borderColor: rgb(1,0,0), borderWidth: 1 })
-        pg.components.forEach((c: any) => {
-          const w = c.wPct * pageW;
-          const h = c.hPct * pageH;
-          const x = c.xPct * pageW;
-          const y = pageH - (c.yPct * pageH + h);
+
+        for (const c of pg.components as any[]) {
+          const w = c.wPct * pageW
+          const h = c.hPct * pageH
+          const x = c.xPct * pageW
+          const y = pageH - (c.yPct * pageH + h)
 
           switch (c.type) {
             case 'textbox': {
-              // 1) 테두리: 캘린더와 동일(연회색 0.5pt)
-              page.drawRectangle({
-                x, y, width: w, height: h,
-                borderColor: BOX_BORDER_COLOR,
-                borderWidth: BOX_BORDER_W
-              });
-
-              // 2) textarea처럼 여러 줄 렌더링 (개행 + 자동줄바꿈)
-              const txt = String(c.value ?? '');
+              // 테두리: 달력과 동일(연회색 0.5pt)
+              page.drawRectangle({ x, y, width: w, height: h, borderColor: BOX_BORDER_COLOR, borderWidth: BOX_BORDER_W })
+              const txt = String(c.value ?? '')
               if (txt) {
-                // 폰트 크기/줄간격/패딩
-                const padding = Math.max(2, Math.min(6, h * 0.06));
-                const size = Math.min(14, h * 0.36);         // 높이에 맞춰 가독성 좋은 크기
-                const lineHeight = size * 1.25;              // 줄간격
-                const maxWidth = Math.max(4, w - padding * 2);
+                // textarea처럼 여러 줄 렌더링 (개행 + 자동줄바꿈)
+                const padding = Math.max(2, Math.min(6, h * 0.06))
+                const size = Math.min(14, h * 0.36)
+                const lineHeight = size * 1.25
+                const maxWidth = Math.max(4, w - padding * 2)
 
-                // 단어 단위 래핑 + CJK(띄어쓰기 없음) 보정
                 const wrapLines = (text: string) => {
-                  const out: string[] = [];
-                  const paragraphs = text.replace(/\r\n?/g, '\n').split('\n');
-
+                  const out: string[] = []
+                  const paragraphs = text.replace(/\r\n?/g, '\n').split('\n')
                   for (const p of paragraphs) {
-                    if (p === '') { out.push(''); continue; }
-
-                    // 띄어쓰기 존재 여부로 래핑 전략 분기
-                    const hasSpace = /\s/.test(p);
+                    if (p === '') { out.push(''); continue }
+                    const hasSpace = /\s/.test(p)
                     if (hasSpace) {
-                      const words = p.split(/\s+/);
-                      let line = '';
+                      const words = p.split(/\s+/)
+                      let line = ''
                       for (const wd of words) {
-                        const test = line ? line + ' ' + wd : wd;
-                        const width = unicodeFont
-                          ? unicodeFont.widthOfTextAtSize(test, size)
-                          : test.length * size * 0.6;
+                        const test = line ? line + ' ' + wd : wd
+                        const width = unicodeFont ? unicodeFont.widthOfTextAtSize(test, size) : test.length * size * 0.6
                         if (width <= maxWidth) {
-                          line = test;
+                          line = test
                         } else {
-                          if (line) out.push(line);
-                          // 너무 긴 단어는 글자단위로 쪼개기
-                          let chunk = '';
+                          if (line) out.push(line)
+                          let chunk = ''
                           for (const ch of wd) {
-                            const t = chunk + ch;
-                            const tw = unicodeFont
-                              ? unicodeFont.widthOfTextAtSize(t, size)
-                              : t.length * size * 0.6;
-                            if (tw <= maxWidth) chunk = t;
-                            else { if (chunk) out.push(chunk); chunk = ch; }
+                            const t = chunk + ch
+                            const tw = unicodeFont ? unicodeFont.widthOfTextAtSize(t, size) : t.length * size * 0.6
+                            if (tw <= maxWidth) chunk = t
+                            else { if (chunk) out.push(chunk); chunk = ch }
                           }
-                          line = chunk;
+                          line = chunk
                         }
                       }
-                      if (line) out.push(line);
+                      if (line) out.push(line)
                     } else {
-                      // 띄어쓰기 없는 CJK 문장: 글자 단위 래핑
-                      let line = '';
+                      let line = ''
                       for (const ch of Array.from(p)) {
-                        const test = line + ch;
-                        const width = unicodeFont
-                          ? unicodeFont.widthOfTextAtSize(test, size)
-                          : test.length * size * 0.6;
-                        if (width <= maxWidth) line = test;
-                        else { out.push(line); line = ch; }
+                        const test = line + ch
+                        const width = unicodeFont ? unicodeFont.widthOfTextAtSize(test, size) : test.length * size * 0.6
+                        if (width <= maxWidth) line = test
+                        else { out.push(line); line = ch }
                       }
-                      if (line) out.push(line);
+                      if (line) out.push(line)
                     }
                   }
-                  return out;
-                };
+                  return out
+                }
 
-                const lines = wrapLines(txt);
-
-                // 3) 세로 가운데 정렬
-                const totalH = lines.length * lineHeight;
-                const baseY = y + (h - totalH) / 2 + (lineHeight - size) * 0.5;
-
-                // 4) 그리기(좌측 패딩 + 각 줄)
+                const lines = wrapLines(txt)
+                const totalH = lines.length * lineHeight
+                const baseY = y + (h - totalH) / 2 + (lineHeight - size) * 0.5
                 lines.forEach((line, i) => {
                   page.drawText(line, {
                     x: x + padding,
                     y: baseY + (lines.length - 1 - i) * lineHeight,
                     size,
                     font: unicodeFont,
-                    color: rgb(0, 0, 0),
-                    // pdf-lib은 wordSpacing prop 타입이 없어 타입 오류 나므로 넣지 않음
-                  });
-                });
+                    color: rgb(0,0,0)
+                  })
+                })
               }
-              break;
+              break
             }
 
             case 'checkbox': {
-              const s = Math.min(w, h);
-              const ix = x;
-              const iy = y + (h - s);
-
-              // □ 테두리: 달력과 동일(회색 0.5pt)
-              page.drawRectangle({
-                x: ix, y: iy, width: s, height: s,
-                borderColor: BOX_BORDER_COLOR, borderWidth: BOX_BORDER_W
-              });
-
-              const checked = (String(c.value || '').toLowerCase() === 'y');
+              const s = Math.min(w, h)
+              const ix = x
+              const iy = y + (h - s)
+              page.drawRectangle({ x: ix, y: iy, width: s, height: s, borderColor: BOX_BORDER_COLOR, borderWidth: BOX_BORDER_W })
+              const checked = (String(c.value || '').toLowerCase() === 'y')
               if (checked) {
-                // 뷰어 스타일 체크(짧은 왼팔 + 긴 우상향 팔) + 라운드 캡 흉내
-                const t  = Math.max(1, s * 0.16);           // 선 두께
-                const x1 = ix + s * 0.26, y1 = iy + s * 0.56; // 시작(짧은 팔)
-                const x2 = ix + s * 0.46, y2 = iy + s * 0.34; // 꺾임
-                const x3 = ix + s * 0.78, y3 = iy + s * 0.70; // 끝(긴 팔)
-
-                // 체크 두 줄
-                page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: t, color: rgb(0,0,0) });
-                page.drawLine({ start: { x: x2, y: y2 }, end: { x: x3, y: y3 }, thickness: t, color: rgb(0,0,0) });
-
-                // 라운드 캡처럼 보이게 캡(작은 원) 덧칠
-                const capR = t / 2;
-                page.drawCircle({ x: x1, y: y1, size: capR, color: rgb(0,0,0) }); // 시작점
-                page.drawCircle({ x: x2, y: y2, size: capR, color: rgb(0,0,0) }); // 조인트
-                page.drawCircle({ x: x3, y: y3, size: capR, color: rgb(0,0,0) }); // 끝점
+                const t  = Math.max(1, s * 0.16)
+                const x1 = ix + s * 0.26, y1 = iy + s * 0.56
+                const x2 = ix + s * 0.46, y2 = iy + s * 0.34
+                const x3 = ix + s * 0.78, y3 = iy + s * 0.70
+                page.drawLine({ start:{x:x1,y:y1}, end:{x:x2,y:y2}, thickness:t, color:rgb(0,0,0) })
+                page.drawLine({ start:{x:x2,y:y2}, end:{x:x3,y:y3}, thickness:t, color:rgb(0,0,0) })
+                const capR = t/2
+                page.drawCircle({ x:x1, y:y1, size:capR, color:rgb(0,0,0) })
+                page.drawCircle({ x:x2, y:y2, size:capR, color:rgb(0,0,0) })
+                page.drawCircle({ x:x3, y:y3, size:capR, color:rgb(0,0,0) })
               }
-              break;
+              break
             }
-
 
             case 'circleslash': {
-              const s = Math.min(w, h);
-              const ix = x;
-              const iy = y + (h - s);
-
-              // 살짝 더 작게: margin 10% → 14%
-              const margin = s * 0.14;
-              const cx = ix + s / 2;
-              const cy = iy + s / 2;
-              const r  = (s - margin * 2) / 2;
-
-              const v = String(c.value || '').trim();
-
+              const s = Math.min(w, h)
+              const ix = x
+              const iy = y + (h - s)
+              const margin = s * 0.14
+              const cx = ix + s / 2
+              const cy = iy + s / 2
+              const r  = (s - margin * 2) / 2
+              const v = String(c.value || '').trim()
               if (v === 'N/A') {
-                const size = Math.min(18, s * 0.45);
-                page.drawText('N/A', {
-                  x: cx - size * 1.0,
-                  y: cy - size * 0.35,
-                  size, font: unicodeFont, color: rgb(0,0,0),
-                });
-                break;
+                const size = Math.min(18, s * 0.45)
+                page.drawText('N/A', { x: cx - size * 1.0, y: cy - size * 0.35, size, font: unicodeFont, color: rgb(0,0,0) })
+                break
               }
-              if (v === '') break; // 공란: 그리지 않음
-
-              // 원 둘레
-              const tCircle = Math.max(1, s * 0.09);
-              page.drawCircle({ x: cx, y: cy, size: r, borderColor: rgb(0,0,0), borderWidth: tCircle });
-
+              if (v === '') break
+              const tCircle = Math.max(1, s * 0.09)
+              page.drawCircle({ x: cx, y: cy, size: r, borderColor: rgb(0,0,0), borderWidth: tCircle })
               if (v === '⌀') {
-                // ↙ 방향(오른쪽 위 → 왼쪽 아래)
-                const tSlash = Math.max(1, s * 0.12);
-                const k = Math.SQRT1_2;        // 1/√2
-                const px = r * k, py = r * k;
-
-                // start = 우상단, end = 좌하단
-                const xStart = cx + px, yStart = cy + py;
-                const xEnd   = cx - px, yEnd   = cy - py;
-
-                page.drawLine({
-                  start: { x: xStart, y: yStart },
-                  end:   { x: xEnd,   y: yEnd   },
-                  thickness: tSlash,
-                  color: rgb(0,0,0),
-                });
-
-                // 라운드캡 느낌
-                const capR = tSlash / 2;
-                page.drawCircle({ x: xStart, y: yStart, size: capR, color: rgb(0,0,0) });
-                page.drawCircle({ x: xEnd,   y: yEnd,   size: capR, color: rgb(0,0,0) });
+                const tSlash = Math.max(1, s * 0.12)
+                const k = Math.SQRT1_2
+                const px = r * k, py = r * k
+                const xStart = cx + px, yStart = cy + py
+                const xEnd   = cx - px, yEnd   = cy - py
+                page.drawLine({ start:{x:xStart,y:yStart}, end:{x:xEnd,y:yEnd}, thickness:tSlash, color:rgb(0,0,0) })
+                const capR = tSlash/2
+                page.drawCircle({ x:xStart, y:yStart, size:capR, color:rgb(0,0,0) })
+                page.drawCircle({ x:xEnd,   y:yEnd,   size:capR, color:rgb(0,0,0) })
               }
-              // '◯' 은 원만 그리면 끝
-              break;
+              break
             }
 
-
-
             case 'calendar': {
-              page.drawRectangle({ x, y, width: w, height: h, borderColor: rgb(0.6,0.6,0.6), borderWidth: 0.5 })
+              page.drawRectangle({ x, y, width: w, height: h, borderColor: BOX_BORDER_COLOR, borderWidth: BOX_BORDER_W })
               const txt = String(c.value || '')
               if (txt) {
                 const size = Math.min(12, h * 0.6)
                 page.drawText(txt, { x: x+2, y: y + (h - size) / 2, size, font: unicodeFont, color: rgb(0,0,0) })
               }
-              break;
+              break
             }
+
             case 'signature': {
-              page.drawRectangle({ x, y, width: w, height: h, borderColor: rgb(0.6,0.6,0.6), borderWidth: 0.5 })
-              const txt = String(c.value || '')
-              if (!txt) {
+              page.drawRectangle({ x, y, width: w, height: h, borderColor: BOX_BORDER_COLOR, borderWidth: BOX_BORDER_W })
+              const val = String(c.value || '')
+              if (val.startsWith('data:image/')) {
+                const res = await fetch(val)
+                const imgBytes = new Uint8Array(await res.arrayBuffer())
+                const img = val.startsWith('data:image/png') ? await pdfDocLib.embedPng(imgBytes) : await pdfDocLib.embedJpg(imgBytes)
+                const { width: iw, height: ih } = img.size()
+                const pad  = Math.max(2, Math.min(8, Math.min(w, h) * 0.05))
+                const maxW = Math.max(1, w - pad * 2)
+                const maxH = Math.max(1, h - pad * 2)
+                const sImg = Math.min(maxW / iw, maxH / ih)
+                const dw = iw * sImg, dh = ih * sImg
+                const dx = x + (w - dw) / 2
+                const dy = y + (h - dh) / 2
+                page.drawImage(img, { x: dx, y: dy, width: dw, height: dh })
+              } else {
                 const size = Math.min(12, h * 0.5)
                 page.drawText('서명 없음', { x: x+2, y: y + (h - size) / 2, size, font: unicodeFont, color: rgb(0.2,0.2,0.2) })
               }
-              break;
+              break
             }
           }
-        })
-      })
+        }
+      }
 
       const bytes = await pdfDocLib.save()
       saveAs(new Blob([bytes], { type:'application/pdf' }), `${fileName}.pdf`)
@@ -449,27 +407,34 @@ export default function PDFViewerCanvas() {
   // overlay DOM 렌더 (Aspect-Fit 배치)
   const renderOverlay = (ov: OverlayItem) => {
     switch (ov.type) {
-      // overlay DOM 렌더 (Aspect-Fit 배치) 안의…
       case 'textbox':
         return (
           <textarea
             value={ov.value}
-            onChange={(e) =>
-              setText(ov.uid, (e.currentTarget as HTMLTextAreaElement).value)
-            }
-            // 엔터/여러 줄 편집용
+            onChange={(e) => {
+              const el = e.currentTarget as HTMLTextAreaElement
+              const prev = ov.value
+              const next = el.value
+
+              // 내용 적용 후 높이 넘치면 즉시 되돌림(스크롤 금지 + 영역 초과 입력 차단)
+              if (el.scrollHeight > el.clientHeight) {
+                el.value = prev
+                return
+              }
+              setText(ov.uid, next)
+            }}
             rows={3}
             style={{
               width: '96%',
-              height: '86%',
+              height: '80%',
               border: '1px solid #aaa',
               borderRadius: 4,
               padding: '6px',
               resize: 'none',
-              lineHeight: 1.4,
+              overflow: 'hidden', // 스크롤 숨김
             }}
           />
-        );
+        )
       case 'checkbox': {
         const checked = (ov.value || '').toLowerCase() === 'y'
         return <input type="checkbox" checked={checked} onChange={(e) => setCheckbox(ov.uid, (e.currentTarget as HTMLInputElement).checked)} style={{ width:'80%', height:'80%', cursor:'pointer' }} />
