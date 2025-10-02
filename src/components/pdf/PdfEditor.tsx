@@ -555,23 +555,24 @@ export default function PdfEditorCanvas() {
       case 'checkbox':   return <div style={base}>□</div>
       // case 'circleslash':return <div style={{...base, fontSize:40}}>⌀</div>
       // case 'circleslash':return <div style={{...base, fontSize:22}}>🚫</div>
-      case 'circleslash':
+      case 'circleslash': {
         return (
-          <div
-            style={{
-              ...base,
-              fontSize: 35,
-              lineHeight: 1,                // 타이트한 라인 높이
-              display: 'grid',              // 그리드 중앙정렬(더 정확)
-              placeItems: 'center',
-              fontFamily: 'Noto Sans KR, system-ui, sans-serif',
-            }}
-          >
-      <span style={{ transform: 'translateY(-0.10em)' }}>
-        ⌀
-      </span>
+          <div style={{ ...base, padding: 0, color: '#333' }}>
+            <svg
+              viewBox="0 0 100 100"
+              width="100%"
+              height="100%"
+              preserveAspectRatio="xMidYMid meet"
+              style={{ display: 'block' }}
+            >
+              <g transform="translate(12,12)">
+                <circle cx="38" cy="38" r="32" fill="none" stroke="currentColor" strokeWidth="8" />
+                <line x1="12" y1="64" x2="64" y2="12" stroke="currentColor" strokeWidth="10" strokeLinecap="round" />
+              </g>
+            </svg>
           </div>
         )
+      }
       case 'calendar':   return <div style={{...base, fontSize:18}}>📅</div>
       case 'signature':  return <div style={base}>서명</div>
       default:           return <div />
