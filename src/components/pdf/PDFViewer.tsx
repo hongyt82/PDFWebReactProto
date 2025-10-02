@@ -1,10 +1,3 @@
-// PDFViewerCanvas.tsx — Aspect-Fit, no-scroll, pct-coords, NotoSansKR full-embed
-// - 화면 비율 자동 계산(툴바/푸터 반영) + 브라우저 스크롤 제거
-// - pdf.js: 균일 스케일(s) + 오프셋(offsetX/Y)로 캔버스 렌더
-// - 입력 UI: fit(drawW/H, offsetX/Y) 기준으로 %→px 변환하여 배치
-// - JSON 저장/복원: pct 신뢰, BASE=720x1020
-// - 폰트: public/fonts/NotoSansKR-Regular.ttf 정적 URL 임베드(subset:false)
-
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as pdfjsLib from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/types/src/pdf'

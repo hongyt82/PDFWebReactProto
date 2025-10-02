@@ -1,10 +1,3 @@
-// PdfEditorCanvas.tsx — Aspect-Fit, pct 일원화, "다른이름" 저장/복구, no-scroll, auto-scale
-// - 화면/JSON 모두 같은 기준(FIXED 720×1020 내부 사각형)
-// - pdf.js 렌더: 균일 스케일(s) + 오프셋(offsetX/Y) (DPR 반영)
-// - 편집 레이어: offset/size를 그대로 사용 (모든 좌표 pct↔px 변환은 이 레이어 기준)
-// - 뷰포트에 맞춰 초기부터 확대/축소(상한 없음) + 브라우저 스크롤 제거
-// - react-rnd의 drag/resize는 CSS scale에 맞게 scale prop 사용
-
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as pdfjsLib from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/types/src/pdf'
@@ -560,7 +553,25 @@ export default function PdfEditorCanvas() {
     switch (ov.type) {
       case 'textbox':    return <div style={{...base, background:'rgba(255,255,255,0.9)'}}>텍스트박스</div>
       case 'checkbox':   return <div style={base}>□</div>
-      case 'circleslash':return <div style={{...base, fontSize:22}}>🚫</div>
+      // case 'circleslash':return <div style={{...base, fontSize:40}}>⌀</div>
+      // case 'circleslash':return <div style={{...base, fontSize:22}}>🚫</div>
+      case 'circleslash':
+        return (
+          <div
+            style={{
+              ...base,
+              fontSize: 35,
+              lineHeight: 1,                // 타이트한 라인 높이
+              display: 'grid',              // 그리드 중앙정렬(더 정확)
+              placeItems: 'center',
+              fontFamily: 'Noto Sans KR, system-ui, sans-serif',
+            }}
+          >
+      <span style={{ transform: 'translateY(-0.10em)' }}>
+        ⌀
+      </span>
+          </div>
+        )
       case 'calendar':   return <div style={{...base, fontSize:18}}>📅</div>
       case 'signature':  return <div style={base}>서명</div>
       default:           return <div />
