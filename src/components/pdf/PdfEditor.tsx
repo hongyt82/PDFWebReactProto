@@ -83,7 +83,7 @@ export default function PdfEditorCanvas() {
   }, [])
 
   // worker
-  useEffect(() => { ;(pdfjsLib as any).GlobalWorkerOptions.workerSrc = workerSrc }, [])
+  useEffect(() => {(pdfjsLib as any).GlobalWorkerOptions.workerSrc = workerSrc }, [])
 
   // load PDF
   useEffect(() => {
@@ -195,6 +195,20 @@ export default function PdfEditorCanvas() {
     } : o))
   }
 
+  // ★ 위치만 갱신(정렬/분배용) — 크기 보존
+  const applyPos = (uid: string, left: number, top: number) => {
+    setOverlays(prev => prev.map(o => {
+      if (o.uid !== uid) return o
+      const sW = isSquareType(o.type) ? Math.min(o.wPct, o.hPct) : o.wPct
+      const sH = isSquareType(o.type) ? Math.min(o.wPct, o.hPct) : o.hPct
+      const w = sW * fit.drawW
+      const h = sH * fit.drawH
+      const clampedX = Math.max(0, Math.min(fit.drawW - w, left))
+      const clampedY = Math.max(0, Math.min(fit.drawH - h, top))
+      return { ...o, xPct: clampedX / fit.drawW, yPct: clampedY / fit.drawH }
+    }))
+  }
+
   // add overlay
   const addOverlay = (type: OverlayType) => {
     if (!pdfDoc) return
@@ -237,7 +251,7 @@ export default function PdfEditorCanvas() {
     const defaultBase = `template_${docKey}_${today}`
     const input = prompt('저장할 파일명을 입력하세요 (확장자 없이 또는 .json 포함):', defaultBase)
     if (input === null) return
-    const safeBase = input.trim().replace(/[/\\?%*:|"<>]/g, '_')
+    const safeBase = input.trim().replace(/[/\\\\?%*:|"<>]/g, '_')
     const fileName = safeBase.toLowerCase().endsWith('.json') ? safeBase : `${safeBase}.json`
     saveAs(new Blob([JSON.stringify(data, null, 2)], {type:'application/json'}), fileName)
   }
@@ -366,16 +380,16 @@ export default function PdfEditorCanvas() {
     return () => window.removeEventListener('keydown', onKey)
   }, [selected, overlays, currentPage, fit])
 
-  // alignment/distribute (inner px → pct)
+  // alignment/distribute (inner px → 위치만 갱신)
   const selectedInPage = () => overlays.filter(o => o.page === currentPage && selected.includes(o.uid))
-  const alignLeft = () => { const items = selectedInPage(); if (items.length<2) return; const minL = Math.min(...items.map(o=>toPx(o).x)); items.forEach(o=>{ const r=toPx(o); applyRect(o.uid, minL, r.y, r.w, r.h) }) }
-  const alignRight = () => { const items = selectedInPage(); if (items.length<2) return; const maxR = Math.max(...items.map(o=>{const r=toPx(o); return r.x+r.w})); items.forEach(o=>{ const r=toPx(o); applyRect(o.uid, maxR - r.w, r.y, r.w, r.h) }) }
-  const alignHCenter = () => { const items = selectedInPage(); if (items.length<2) return; const minL=Math.min(...items.map(o=>toPx(o).x)); const maxR=Math.max(...items.map(o=>{const r=toPx(o); return r.x+r.w})); const center=(minL+maxR)/2; items.forEach(o=>{ const r=toPx(o); applyRect(o.uid, center - r.w/2, r.y, r.w, r.h) }) }
-  const alignTop = () => { const items=selectedInPage(); if (items.length<2) return; const minT = Math.min(...items.map(o=>toPx(o).y)); items.forEach(o=>{ const r=toPx(o); applyRect(o.uid, r.x, minT, r.w, r.h) }) }
-  const alignBottom = () => { const items=selectedInPage(); if (items.length<2) return; const maxB = Math.max(...items.map(o=>{const r=toPx(o); return r.y+r.h})); items.forEach(o=>{ const r=toPx(o); applyRect(o.uid, r.x, maxB - r.h, r.w, r.h) }) }
-  const alignVCenter = () => { const items=selectedInPage(); if (items.length<2) return; const minT=Math.min(...items.map(o=>toPx(o).y)); const maxB=Math.max(...items.map(o=>{const r=toPx(o); return r.y+r.h})); const center=(minT+maxB)/2; items.forEach(o=>{ const r=toPx(o); applyRect(o.uid, r.x, center - r.h/2, r.w, r.h) }) }
-  const distributeHorizontally = () => { const items=selectedInPage(); if (items.length<3) return; const sorted=[...items].sort((a,b)=>(toPx(a).x+toPx(a).w/2)-(toPx(b).x+toPx(b).w/2)); const centers=sorted.map(o=>toPx(o).x+toPx(o).w/2); const minC=centers[0], maxC=centers[centers.length-1]; const step=(maxC-minC)/(centers.length-1); sorted.forEach((o,i)=>{ if(i===0||i===sorted.length-1) return; const r=toPx(o); const cx=minC+step*i; applyRect(o.uid, cx - r.w/2, r.y, r.w, r.h) }) }
-  const distributeVertically = () => { const items=selectedInPage(); if (items.length<3) return; const sorted=[...items].sort((a,b)=>(toPx(a).y+toPx(a).h/2)-(toPx(b).y+toPx(b).h/2)); const centers=sorted.map(o=>toPx(o).y+toPx(o).h/2); const minC=centers[0], maxC=centers[centers.length-1]; const step=(maxC-minC)/(centers.length-1); sorted.forEach((o,i)=>{ if(i===0||i===sorted.length-1) return; const r=toPx(o); const cy=minC+step*i; applyRect(o.uid, r.x, cy - r.h/2, r.w, r.h) }) }
+  const alignLeft = () => { const items = selectedInPage(); if (items.length<2) return; const minL = Math.min(...items.map(o=>toPx(o).x)); items.forEach(o=>{ const r=toPx(o); applyPos(o.uid, minL, r.y) }) }
+  const alignRight = () => { const items = selectedInPage(); if (items.length<2) return; const maxR = Math.max(...items.map(o=>{const r=toPx(o); return r.x+r.w})); items.forEach(o=>{ const r=toPx(o); applyPos(o.uid, maxR - r.w, r.y) }) }
+  const alignHCenter = () => { const items = selectedInPage(); if (items.length<2) return; const minL=Math.min(...items.map(o=>toPx(o).x)); const maxR=Math.max(...items.map(o=>{const r=toPx(o); return r.x+r.w})); const center=(minL+maxR)/2; items.forEach(o=>{ const r=toPx(o); applyPos(o.uid, center - r.w/2, r.y) }) }
+  const alignTop = () => { const items=selectedInPage(); if (items.length<2) return; const minT = Math.min(...items.map(o=>toPx(o).y)); items.forEach(o=>{ const r=toPx(o); applyPos(o.uid, r.x, minT) }) }
+  const alignBottom = () => { const items=selectedInPage(); if (items.length<2) return; const maxB = Math.max(...items.map(o=>{const r=toPx(o); return r.y+r.h})); items.forEach(o=>{ const r=toPx(o); applyPos(o.uid, r.x, maxB - r.h) }) }
+  const alignVCenter = () => { const items=selectedInPage(); if (items.length<2) return; const minT=Math.min(...items.map(o=>toPx(o).y)); const maxB=Math.max(...items.map(o=>{const r=toPx(o); return r.y+r.h})); const center=(minT+maxB)/2; items.forEach(o=>{ const r=toPx(o); applyPos(o.uid, r.x, center - r.h/2) }) }
+  const distributeHorizontally = () => { const items=selectedInPage(); if (items.length<3) return; const sorted=[...items].sort((a,b)=>(toPx(a).x+toPx(a).w/2)-(toPx(b).x+toPx(b).w/2)); const centers=sorted.map(o=>toPx(o).x+toPx(o).w/2); const minC=centers[0], maxC=centers[centers.length-1]; const step=(maxC-minC)/(centers.length-1); sorted.forEach((o,i)=>{ if(i===0||i===sorted.length-1) return; const r=toPx(o); const cx=minC+step*i; applyPos(o.uid, cx - r.w/2, r.y) }) }
+  const distributeVertically = () => { const items=selectedInPage(); if (items.length<3) return; const sorted=[...items].sort((a,b)=>(toPx(a).y+toPx(a).h/2)-(toPx(b).y+toPx(b).h/2)); const centers=sorted.map(o=>toPx(o).y+toPx(o).h/2); const minC=centers[0], maxC=centers[centers.length-1]; const step=(maxC-minC)/(centers.length-1); sorted.forEach((o,i)=>{ if(i===0||i===sorted.length-1) return; const r=toPx(o); const cy=minC+step*i; applyPos(o.uid, r.x, cy - r.h/2) }) }
 
   // 크기 조정(선택 항목에 일괄 적용). factor>1 확대, <1 축소. 중심 유지 + 경계 클램프
   const resizeSelected = (factor: number) => {
@@ -553,8 +567,6 @@ export default function PdfEditorCanvas() {
     switch (ov.type) {
       case 'textbox':    return <div style={{...base, background:'rgba(255,255,255,0.9)'}}>텍스트박스</div>
       case 'checkbox':   return <div style={base}>□</div>
-      // case 'circleslash':return <div style={{...base, fontSize:40}}>⌀</div>
-      // case 'circleslash':return <div style={{...base, fontSize:22}}>🚫</div>
       case 'circleslash': {
         return (
           <div style={{ ...base, padding: 0, color: '#333' }}>
