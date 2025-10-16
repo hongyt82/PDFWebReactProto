@@ -60,6 +60,11 @@ export default function PDFViewerCanvas() {
   // Aspect-Fit 결과를 state로 관리
   const [fit, setFit] = useState({ drawW: BASE_W, drawH: BASE_H, offsetX: 0, offsetY: 0 })
 
+  //  현재 페이지 카드(프레임) 크기: 가로/세로 자동 전환용
+  const [pageBox, setPageBox] = useState<{ w:number; h:number }>({ w: BASE_W, h: BASE_H })
+  //  페이지별 해상도 기록(JSON 저장 시 사용)
+  const [pageBoxByPage, setPageBoxByPage] = useState<Record<number, { w: number; h: number }>>({})
+
   // ====== 전역 스크롤 제거(별도 CSS 파일 없이) ======
   useLayoutEffect(() => {
     const html = document.documentElement
@@ -103,7 +108,7 @@ export default function PDFViewerCanvas() {
     reader.readAsArrayBuffer(file)
   }, [file])
 
-  // render current page => 캔버스 720x1020 고정, pdf.js는 transform으로 맞춤
+  // render current page => 캔버스 크기를 페이지 방향에 맞춰 전환, pdf.js는 transform으로 맞춤
   useEffect(() => {
     if (!pdfDoc) return
     const render = async () => {
@@ -114,13 +119,22 @@ export default function PDFViewerCanvas() {
       const ctx = canvas.getContext('2d'); if (!ctx) return
 
       const viewport = page.getViewport({ scale: 1 })
-      const { s, drawW, drawH, offsetX, offsetY } = getPageFit(viewport.width, viewport.height)
+
+      //  방향 감지 후 카드/캔버스 크기 결정
+      const isLandscape = viewport.width > viewport.height
+      const BW = isLandscape ? BASE_H : BASE_W // 1020 or 720
+      const BH = isLandscape ? BASE_W : BASE_H // 720 or 1020
+      setPageBox({ w: BW, h: BH })
+      setPageBoxByPage(prev => ({ ...prev, [pageNum]: { w: BW, h: BH } }))
+
+      const { s, drawW, drawH, offsetX, offsetY } = getPageFit(viewport.width, viewport.height, BW, BH)
       setFit({ drawW, drawH, offsetX, offsetY })
 
-      canvas.style.width = `${BASE_W}px`
-      canvas.style.height = `${BASE_H}px`
-      canvas.width = BASE_W
-      canvas.height = BASE_H
+      // 캔버스 실제 크기도 전환
+      canvas.style.width = `${BW}px`
+      canvas.style.height = `${BH}px`
+      canvas.width = BW
+      canvas.height = BH
 
       const task = (page as any).render({ canvasContext: ctx as any, viewport, transform: [s, 0, 0, s, offsetX, offsetY] }) as any
       renderTaskRef.current = task as RenderTaskType
@@ -153,6 +167,10 @@ export default function PDFViewerCanvas() {
       obj.pages.forEach((pg: any) => {
         const W: number = Number(pg.width) || BASE_W
         const H: number = Number(pg.height) || BASE_H
+        // 페이지별 박스 기록도 복원(가능한 경우)
+        if (typeof pg.page === 'number' && pg.page >= 1) {
+          setPageBoxByPage(prev => ({ ...prev, [pg.page]: { w: W, h: H } }))
+        }
         ;(pg.components || []).forEach((c: any) => {
           const xPct = (typeof c.xPct === 'number') ? c.xPct : (c.x / W)
           const yPct = (typeof c.yPct === 'number') ? c.yPct : (c.y / H)
@@ -192,7 +210,7 @@ export default function PDFViewerCanvas() {
     input.click()
   }
 
-  // ===== JSON 저장 (값 포함, BASE 고정 + pct 포함) =====
+  // ===== JSON 저장 (값 포함, 페이지별 해상도 반영) =====
   const buildFilledJson = () => {
     if (!pdfDoc) return null
     const now = new Date(); const z=(n:number)=>String(n).padStart(2,'0')
@@ -200,7 +218,16 @@ export default function PDFViewerCanvas() {
     const out:any = { creationDate, user: meta.user, department: meta.department, pdfInfo:{ totalPages: numPages, canvasWidth: BASE_W, canvasHeight: BASE_H }, pages: [] as any[] }
     for (let p=1;p<=numPages;p++){
       const items = overlays.filter(o=>o.page===p)
-      out.pages.push({ page:p, width:BASE_W, height:BASE_H, isChange: items.length>0?'Y':'N', components: items.map(o=>({ id:o.id, type:o.type, x: Math.round(o.xPct*BASE_W), y: Math.round(o.yPct*BASE_H), width: Math.round(o.wPct*BASE_W), height: Math.round(o.hPct*BASE_H), xPct:o.xPct, yPct:o.yPct, wPct:o.wPct, hPct:o.hPct, value:String(o.value||'') })) })
+      const PB = pageBoxByPage[p] || { w: BASE_W, h: BASE_H }
+      out.pages.push({
+        page:p, width:PB.w, height:PB.h, isChange: items.length>0?'Y':'N',
+        components: items.map(o=>({
+          id:o.id, type:o.type,
+          x: Math.round(o.xPct*PB.w), y: Math.round(o.yPct*PB.h),
+          width: Math.round(o.wPct*PB.w), height: Math.round(o.hPct*PB.h),
+          xPct:o.xPct, yPct:o.yPct, wPct:o.wPct, hPct:o.hPct, value:String(o.value||'')
+        }))
+      })
     }
     return out
   }
@@ -216,7 +243,7 @@ export default function PDFViewerCanvas() {
       const pdfDocLib = await PDFDocument.load(arrayBuffer)
       pdfDocLib.registerFontkit(fontkit)
 
-      // ✅ 전체 임베드(서브셋 끔)
+      //  전체 임베드(서브셋 끔)
       let unicodeFont: any | undefined
       try {
         const res = await fetch(NotoUrl)
@@ -475,8 +502,9 @@ export default function PDFViewerCanvas() {
     const verticalPadding = 16 * 2
     const availableH = window.innerHeight - tbH - ftH - verticalPadding - 2
     const availableW = window.innerWidth - 16 * 2
-    const sH = availableH / BASE_H
-    const sW = availableW / BASE_W
+    //  현재 페이지 박스 기준으로 스케일 계산(가로/세로 자동 대응)
+    const sH = availableH / pageBox.h
+    const sW = availableW / pageBox.w
     setPageScale(Math.max(0.1, Math.min(sH, sW)))
   }
 
@@ -486,7 +514,7 @@ export default function PDFViewerCanvas() {
     requestAnimationFrame(() => recalcScale())
   }, [])
 
-  // 2) 리사이즈/툴바·푸터 높이 변화/PDF 변경마다 재계산
+  // 2) 리사이즈/툴바·푸터 높이 변화/PDF 변경/페이지 박스 변경마다 재계산
   useEffect(() => {
     const onResize = () => recalcScale()
     window.addEventListener('resize', onResize)
@@ -499,7 +527,7 @@ export default function PDFViewerCanvas() {
     requestAnimationFrame(() => recalcScale())
 
     return () => { window.removeEventListener('resize', onResize); ro.disconnect() }
-  }, [pdfDoc, currentPage])
+  }, [pdfDoc, currentPage, pageBox])
 
   return (
     <div style={{ position:'fixed', inset:0, display:'flex', flexDirection:'column' }}>
@@ -524,14 +552,14 @@ export default function PDFViewerCanvas() {
         </div>
         <div style={tb.sep} />
         <button style={tb.btn} onClick={() => setDebugFrame(v => !v)} disabled={!pdfDoc}>{debugFrame ? '디버그: ON' : '디버그: OFF'}</button>
-        <div style={tb.filler}>기준 좌표: {BASE_W}×{BASE_H} · 체크박스 y/n · 서클앤슬래시: '', ◯, ⌀, N/A</div>
+        <div style={tb.filler}>기준 좌표: {pageBox.w}×{pageBox.h} (페이지별) · 체크박스 y/n · 서클앤슬래시: '', ◯, ⌀, N/A</div>
       </div>
 
       {/* ===== Main (no internal scroll) ===== */}
       <div style={{ flex:1, display:'flex', justifyContent:'center', alignItems:'flex-start', background:'#f5f5f5', padding:16, overflow:'hidden' }}>
         {pdfDoc && (
-          <div style={{ width: BASE_W * pageScale, height: BASE_H * pageScale, display:'flex', justifyContent:'center', alignItems:'flex-start' }}>
-            <div style={{ position:'relative', width: BASE_W, height: BASE_H, background:'#fff', boxShadow:'0 4px 12px rgba(0,0,0,0.1)', borderRadius:8, border:'1px solid #e0e0e0', transform:`scale(${pageScale})`, transformOrigin:'top left' }}>
+          <div style={{ width: pageBox.w * pageScale, height: pageBox.h * pageScale, display:'flex', justifyContent:'center', alignItems:'flex-start' }}>
+            <div style={{ position:'relative', width: pageBox.w, height: pageBox.h, background:'#fff', boxShadow:'0 4px 12px rgba(0,0,0,0.1)', borderRadius:8, border:'1px solid #e0e0e0', transform:`scale(${pageScale})`, transformOrigin:'top left' }}>
               <canvas ref={canvasRef} style={{ width:'100%', height:'100%', display:'block', borderRadius:8 }} />
               {/* 입력 오버레이: Aspect-Fit 오프셋/사이즈 반영 */}
               <div style={{ position:'absolute', left: fit.offsetX, top: fit.offsetY, width: fit.drawW, height: fit.drawH }}>
