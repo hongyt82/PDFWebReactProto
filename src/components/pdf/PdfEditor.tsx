@@ -46,6 +46,10 @@ export default function PdfEditorCanvas() {
   // Aspect-Fit 결과 — state로 관리(렌더 갱신 보장)
   const [fit, setFit] = useState({ drawW: FIXED_W, drawH: FIXED_H, offsetX: 0, offsetY: 0 })
 
+  //  현재 페이지의 카드를 동적으로 가로/세로 전환하기 위한 박스 크기 상태
+  const [pageBox, setPageBox] = useState({ w: FIXED_W, h: FIXED_H })
+  const [pageBoxByPage, setPageBoxByPage] = useState<Record<number, { w: number; h: number }>>({})
+
   // overlays / meta / id seq
   const [overlays, setOverlays] = useState<OverlayItem[]>([])
   const [docKey, setDocKey] = useState('2345A')
@@ -104,7 +108,7 @@ export default function PdfEditorCanvas() {
     reader.readAsArrayBuffer(file)
   }, [file])
 
-  // render current page (Aspect-Fit + DPR)
+  // render current page (Aspect-Fit + DPR) — 페이지 방향에 따라 가로/세로 자동 전환
   useEffect(() => {
     if (!pdfDoc) return
     const render = async () => {
@@ -115,16 +119,30 @@ export default function PdfEditorCanvas() {
       const ctx = canvas.getContext('2d'); if (!ctx) return
 
       const viewport = page.getViewport({ scale: 1 })
-      const { s, drawW, drawH, offsetX, offsetY } = getPageFit(viewport.width, viewport.height)
+
+      //  페이지 방향 감지
+      const isLandscape = viewport.width > viewport.height
+      //  가로면 1020x720, 세로면 720x1020
+      const BW = isLandscape ? FIXED_H : FIXED_W
+      const BH = isLandscape ? FIXED_W : FIXED_H
+      setPageBox({ w: BW, h: BH })
+      setPageBoxByPage(prev => ({ ...prev, [pageNum]: { w: BW, h: BH } }))
+
+      //  해당 박스 기준으로 맞춤
+      const { s, drawW, drawH, offsetX, offsetY } = getPageFit(viewport.width, viewport.height, BW, BH)
       setFit({ drawW, drawH, offsetX, offsetY })
 
       const dpr = window.devicePixelRatio || 1
-      canvas.style.width = `${FIXED_W}px`
-      canvas.style.height = `${FIXED_H}px`
-      canvas.width  = Math.floor(FIXED_W * dpr)
-      canvas.height = Math.floor(FIXED_H * dpr)
+      canvas.style.width = `${BW}px`
+      canvas.style.height = `${BH}px`
+      canvas.width  = Math.floor(BW * dpr)
+      canvas.height = Math.floor(BH * dpr)
 
-      const task = (page as any).render({ canvasContext: ctx as any, viewport, transform: [s*dpr, 0, 0, s*dpr, offsetX*dpr, offsetY*dpr] }) as any
+      const task = (page as any).render({
+        canvasContext: ctx as any,
+        viewport,
+        transform: [s*dpr, 0, 0, s*dpr, offsetX*dpr, offsetY*dpr]
+      }) as any
       renderTaskRef.current = task as RenderTaskType
       try { await task.promise } catch {} finally { renderTaskRef.current = null }
     }
@@ -141,9 +159,9 @@ export default function PdfEditorCanvas() {
     const verticalPadding = 16 * 2 // main padding
     const availableH = window.innerHeight - tbH - ftH - verticalPadding - 2
     const availableW = window.innerWidth - 16 * 2
-    const sH = availableH / FIXED_H
-    const sW = availableW / FIXED_W
-    setPageScale(Math.max(0.1, Math.min(sH, sW))) // 상한 제거(필요 시 , 2 같은 상한 추가 가능)
+    const sH = availableH / pageBox.h //  현재 페이지 박스 기준
+    const sW = availableW / pageBox.w //  현재 페이지 박스 기준
+    setPageScale(Math.max(0.1, Math.min(sH, sW))) // 상한 필요 시 추가 가능
   }
 
   // 1) 레이아웃 직후 1회 + 다음 프레임 보정(초기 90→100 효과)
@@ -151,7 +169,7 @@ export default function PdfEditorCanvas() {
     recalcScale(); requestAnimationFrame(() => recalcScale())
   }, [])
 
-  // 2) 리사이즈/헤더·푸터 높이 변화/PDF 변경마다 재계산
+  // 2) 리사이즈/헤더·푸터 높이 변화/PDF 변경/박스 변경마다 재계산
   useEffect(() => {
     const onResize = () => recalcScale()
     window.addEventListener('resize', onResize)
@@ -160,7 +178,7 @@ export default function PdfEditorCanvas() {
     if (footerRef.current) ro.observe(footerRef.current)
     recalcScale(); requestAnimationFrame(() => recalcScale())
     return () => { window.removeEventListener('resize', onResize); ro.disconnect() }
-  }, [pdfDoc, currentPage])
+  }, [pdfDoc, currentPage, pageBox])
 
   // utils
   const genMeta = () => {
@@ -229,15 +247,31 @@ export default function PdfEditorCanvas() {
   // JSON build/save (pct 신뢰)
   const buildJson = () => {
     if (!pdfDoc) return null
-    const out:any = { creationDate: meta.creationDate, user: meta.user, department: meta.department, pdfInfo:{ totalPages:numPages, canvasWidth: FIXED_W, canvasHeight: FIXED_H }, pages: [] as any[] }
-    for (let p=1;p<=numPages;p++){
-      const items = overlays.filter(o=>o.page===p)
+    const out: any = {
+      creationDate: meta.creationDate,
+      user: meta.user,
+      department: meta.department,
+      pdfInfo: { totalPages: numPages, canvasWidth: FIXED_W, canvasHeight: FIXED_H }, // 기존 키 유지(호환)
+      pages: [] as any[]
+    }
+    for (let p = 1; p <= numPages; p++) {
+      const items = overlays.filter(o => o.page === p)
+      const PB = pageBoxByPage[p] || { w: FIXED_W, h: FIXED_H } // 페이지별 해상도(가로/세로 반영)
       out.pages.push({
-        page:p, width:FIXED_W, height:FIXED_H, isChange: items.length>0?'Y':'N',
-        components: items.map(o=>({ id:o.id, type:o.type,
-          x: Math.round(o.xPct*FIXED_W), y: Math.round(o.yPct*FIXED_H),
-          width: Math.round(o.wPct*FIXED_W), height: Math.round(o.hPct*FIXED_H),
-          xPct:o.xPct, yPct:o.yPct, wPct:o.wPct, hPct:o.hPct, value:o.value ?? '' }))
+        page: p,
+        width: PB.w,
+        height: PB.h,
+        isChange: items.length > 0 ? 'Y' : 'N',
+        components: items.map(o => ({
+          id: o.id,
+          type: o.type,
+          x: Math.round(o.xPct * PB.w),
+          y: Math.round(o.yPct * PB.h),
+          width: Math.round(o.wPct * PB.w),
+          height: Math.round(o.hPct * PB.h),
+          xPct: o.xPct, yPct: o.yPct, wPct: o.wPct, hPct: o.hPct,
+          value: o.value ?? ''
+        }))
       })
     }
     return out
@@ -251,7 +285,7 @@ export default function PdfEditorCanvas() {
     const defaultBase = `template_${docKey}_${today}`
     const input = prompt('저장할 파일명을 입력하세요 (확장자 없이 또는 .json 포함):', defaultBase)
     if (input === null) return
-    const safeBase = input.trim().replace(/[/\\\\?%*:|"<>]/g, '_')
+    const safeBase = input.trim().replace(/[\/\\?%*:|"<>]/g, '_')
     const fileName = safeBase.toLowerCase().endsWith('.json') ? safeBase : `${safeBase}.json`
     saveAs(new Blob([JSON.stringify(data, null, 2)], {type:'application/json'}), fileName)
   }
@@ -505,8 +539,8 @@ export default function PdfEditorCanvas() {
       {/* Main (no internal scroll) */}
       <div style={{ flex:1, display:'flex', justifyContent:'center', alignItems:'flex-start', background:'#f5f5f5', padding:16, overflow:'hidden' }}>
         {pdfDoc && (
-          <div style={{ width: FIXED_W * pageScale, height: FIXED_H * pageScale, display:'flex', justifyContent:'center', alignItems:'flex-start' }}>
-            <div style={{ position:'relative', width: FIXED_W, height: FIXED_H, background:'#fff', boxShadow:'0 4px 12px rgba(0,0,0,0.1)', borderRadius:8, border:'1px solid #e0e0e0', transform:`scale(${pageScale})`, transformOrigin:'top left' }}>
+          <div style={{ width: pageBox.w * pageScale, height: pageBox.h * pageScale, display:'flex', justifyContent:'center', alignItems:'flex-start' }}>
+            <div style={{ position:'relative', width: pageBox.w, height: pageBox.h, background:'#fff', boxShadow:'0 4px 12px rgba(0,0,0,0.1)', borderRadius:8, border:'1px solid #e0e0e0', transform:`scale(${pageScale})`, transformOrigin:'top left' }}>
               <canvas ref={canvasRef} style={{ width:'100%', height:'100%', display:'block', borderRadius:8 }} />
 
               {/* 편집 inner 레이어: 페이지 내부 사각형 */}
