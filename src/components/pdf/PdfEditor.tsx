@@ -34,6 +34,9 @@ function getPageFit(viewportW: number, viewportH: number, BW = FIXED_W, BH = FIX
   return { s, drawW, drawH, offsetX, offsetY }
 }
 
+// 가로/세로에 맞는 페이지 박스 크기 헬퍼
+const BOX_FOR = (isLandscape: boolean) => (isLandscape ? { w: FIXED_H, h: FIXED_W } : { w: FIXED_W, h: FIXED_H })
+
 export default function PdfEditorCanvas() {
   // PDF state
   const [file, setFile] = useState<File | null>(null)
@@ -107,6 +110,33 @@ export default function PdfEditorCanvas() {
     }
     reader.readAsArrayBuffer(file)
   }, [file])
+
+  // ▼▼ PDF 로드 후, 모든 페이지의 방향을 미리 스캔해서 pageBoxByPage 채워두기 (아직 안 연 페이지도 정확 저장)
+  useEffect(() => {
+    if (!pdfDoc || numPages <= 0) return
+
+    let cancelled = false
+    ;(async () => {
+      const map: Record<number, { w: number; h: number }> = {}
+      for (let p = 1; p <= numPages; p++) {
+        try {
+          const page = await pdfDoc.getPage(p)
+          const vp = page.getViewport({ scale: 1 })
+          const isLandscape = vp.width > vp.height
+          map[p] = BOX_FOR(isLandscape)
+        } catch {
+          map[p] = { w: FIXED_W, h: FIXED_H } // 실패 시 세로 기본값
+        }
+      }
+      if (!cancelled) {
+        setPageBoxByPage(map)
+        const cur = map[currentPage]
+        if (cur) setPageBox(cur)
+      }
+    })()
+
+    return () => { cancelled = true }
+  }, [pdfDoc, numPages])
 
   // render current page (Aspect-Fit + DPR) — 페이지 방향에 따라 가로/세로 자동 전환
   useEffect(() => {
@@ -299,8 +329,10 @@ export default function PdfEditorCanvas() {
         const txt = await jf.text(); const obj = JSON.parse(txt)
         if (!Array.isArray(obj?.pages)) { alert('올바른 JSON 포맷이 아닙니다.'); return }
         const restored: OverlayItem[] = []
+        const pbp: Record<number, { w:number; h:number }> = {} // 페이지별 박스 복구
         obj.pages.forEach((pg:any) => {
           const W:number = pg.width || FIXED_W; const H:number = pg.height || FIXED_H
+          if (typeof pg.page === 'number' && pg.page >= 1) pbp[pg.page] = { w: W, h: H }
           ;(pg.components||[]).forEach((c:any) => {
             const xPct = (typeof c.xPct==='number') ? c.xPct : (c.x / W)
             const yPct = (typeof c.yPct==='number') ? c.yPct : (c.y / H)
@@ -313,6 +345,8 @@ export default function PdfEditorCanvas() {
           })
         })
         setOverlays(restored); setCurrentPage(1); setSelected([])
+        setPageBoxByPage(pbp) // 페이지별 해상도도 상태로 복구
+        if (pbp[1]) setPageBox(pbp[1]) // 첫 페이지 프레임 맞춤
       } catch (err) { console.error(err); alert('JSON 로드 중 오류가 발생했습니다.') }
     }
     input.click()
