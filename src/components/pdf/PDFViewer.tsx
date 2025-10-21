@@ -48,7 +48,7 @@ export default function PDFViewerCanvas() {
   const renderTaskRef = useRef<RenderTaskType | null>(null)
 
   // ===== meta / overlays =====
-  const [meta, setMeta] = useState<{ creationDate: string; user: string; department: string }>({ creationDate: '', user: '', department: '' })
+  const [meta, setMeta] = useState<{ creationDate: string; user: string; department: string }>(() => ({ creationDate: '', user: '', department: '' }))
   const [overlays, setOverlays] = useState<OverlayItem[]>([])
 
   // ===== UI scale (visual only) =====
@@ -130,13 +130,18 @@ export default function PDFViewerCanvas() {
       const { s, drawW, drawH, offsetX, offsetY } = getPageFit(viewport.width, viewport.height, BW, BH)
       setFit({ drawW, drawH, offsetX, offsetY })
 
-      // 캔버스 실제 크기도 전환
-      canvas.style.width = `${BW}px`
+      // HiDPI 선명도
+      const dpr = window.devicePixelRatio || 1
+      canvas.style.width  = `${BW}px`
       canvas.style.height = `${BH}px`
-      canvas.width = BW
-      canvas.height = BH
+      canvas.width  = Math.floor(BW * dpr)
+      canvas.height = Math.floor(BH * dpr)
 
-      const task = (page as any).render({ canvasContext: ctx as any, viewport, transform: [s, 0, 0, s, offsetX, offsetY] }) as any
+      const task = (page as any).render({
+        canvasContext: ctx as any,
+        viewport,
+        transform: [s * dpr, 0, 0, s * dpr, offsetX * dpr, offsetY * dpr]
+      }) as any
       renderTaskRef.current = task as RenderTaskType
       try { await task.promise } catch {} finally { renderTaskRef.current = null }
     }
@@ -469,7 +474,7 @@ export default function PDFViewerCanvas() {
               height: '80%',
               border: '1px solid #aaa',
               borderRadius: 4,
-              padding: '6px',
+              padding: '0px',
               resize: 'none',
               overflow: 'hidden', // 스크롤 숨김
               boxSizing: 'border-box',
@@ -505,7 +510,8 @@ export default function PDFViewerCanvas() {
     //  현재 페이지 박스 기준으로 스케일 계산(가로/세로 자동 대응)
     const sH = availableH / pageBox.h
     const sW = availableW / pageBox.w
-    setPageScale(Math.max(0.1, Math.min(sH, sW)))
+    // 상한 1배(커지지 않음)
+    setPageScale(Math.min(1, Math.max(0.1, Math.min(sH, sW))))
   }
 
   // 1) 레이아웃 직후 1회 + 다음 프레임 보정(초기 90→100 효과)
@@ -558,8 +564,8 @@ export default function PDFViewerCanvas() {
       {/* ===== Main (no internal scroll) ===== */}
       <div style={{ flex:1, display:'flex', justifyContent:'center', alignItems:'flex-start', background:'#f5f5f5', padding:16, overflow:'hidden' }}>
         {pdfDoc && (
-          <div style={{ width: pageBox.w * pageScale, height: pageBox.h * pageScale, display:'flex', justifyContent:'center', alignItems:'flex-start' }}>
-            <div style={{ position:'relative', width: pageBox.w, height: pageBox.h, background:'#fff', boxShadow:'0 4px 12px rgba(0,0,0,0.1)', borderRadius:8, border:'1px solid #e0e0e0', transform:`scale(${pageScale})`, transformOrigin:'top left' }}>
+          <div style={{ width: '100%', display:'flex', justifyContent:'center', alignItems:'flex-start' }}>
+            <div style={{ position:'relative', width: pageBox.w, height: pageBox.h, background:'#fff', boxShadow:'0 4px 12px rgba(0,0,0,0.1)', borderRadius:8, border:'1px solid #e0e0e0', transform:`scale(${pageScale})`, transformOrigin:'top center' }}>
               <canvas ref={canvasRef} style={{ width:'100%', height:'100%', display:'block', borderRadius:8 }} />
               {/* 입력 오버레이: Aspect-Fit 오프셋/사이즈 반영 */}
               <div style={{ position:'absolute', left: fit.offsetX, top: fit.offsetY, width: fit.drawW, height: fit.drawH }}>

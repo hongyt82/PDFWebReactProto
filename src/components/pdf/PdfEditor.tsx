@@ -49,7 +49,7 @@ export default function PdfEditorCanvas() {
   // Aspect-Fit 결과 — state로 관리(렌더 갱신 보장)
   const [fit, setFit] = useState({ drawW: FIXED_W, drawH: FIXED_H, offsetX: 0, offsetY: 0 })
 
-  //  현재 페이지의 카드를 동적으로 가로/세로 전환하기 위한 박스 크기 상태
+  // 페이지 박스(가로/세로 전환용) — 크기 자체는 FIXED 고정
   const [pageBox, setPageBox] = useState({ w: FIXED_W, h: FIXED_H })
   const [pageBoxByPage, setPageBoxByPage] = useState<Record<number, { w: number; h: number }>>({})
 
@@ -70,9 +70,11 @@ export default function PdfEditorCanvas() {
   const groupDragRef = useRef<{ active: boolean; anchorUid: string | null; startPxByUid: Record<string,{x:number;y:number}>; startAnchorPx: {x:number;y:number}|null }>({ active:false, anchorUid:null, startPxByUid:{}, startAnchorPx:null })
   const clipboardRef = useRef<OverlayItem[] | null>(null)
 
-  // ====== 전역 스크롤 제거 & 초기 스케일 계산을 위한 참조 ======
+  // ====== 전역 스크롤 제거 관련 레이아웃 (유지) ======
   const headerRef = useRef<HTMLDivElement | null>(null)
   const footerRef = useRef<HTMLDivElement | null>(null)
+
+  // 크기 고정: 항상 1
   const [pageScale, setPageScale] = useState(1)
 
   useLayoutEffect(() => {
@@ -85,7 +87,7 @@ export default function PdfEditorCanvas() {
     html.style.height = '100%'
     body.style.height = '100%'
     body.style.margin = '0'
-    body.style.overflow = 'hidden' // 창 전체 스크롤 제거
+    body.style.overflow = 'hidden' // 전역 스크롤 제거 (메인 영역에서 스크롤 처리)
     return () => { html.style.height = prevHtmlH; body.style.height = prevBodyH; body.style.margin = prevBodyM; body.style.overflow = prevBodyOv }
   }, [])
 
@@ -111,7 +113,7 @@ export default function PdfEditorCanvas() {
     reader.readAsArrayBuffer(file)
   }, [file])
 
-  // ▼▼ PDF 로드 후, 모든 페이지의 방향을 미리 스캔해서 pageBoxByPage 채워두기 (아직 안 연 페이지도 정확 저장)
+  // ▼▼ 페이지 방향 미리 스캔
   useEffect(() => {
     if (!pdfDoc || numPages <= 0) return
 
@@ -125,7 +127,7 @@ export default function PdfEditorCanvas() {
           const isLandscape = vp.width > vp.height
           map[p] = BOX_FOR(isLandscape)
         } catch {
-          map[p] = { w: FIXED_W, h: FIXED_H } // 실패 시 세로 기본값
+          map[p] = { w: FIXED_W, h: FIXED_H }
         }
       }
       if (!cancelled) {
@@ -138,7 +140,7 @@ export default function PdfEditorCanvas() {
     return () => { cancelled = true }
   }, [pdfDoc, numPages])
 
-  // render current page (Aspect-Fit + DPR) — 페이지 방향에 따라 가로/세로 자동 전환
+  // render current page (Aspect-Fit + DPR)
   useEffect(() => {
     if (!pdfDoc) return
     const render = async () => {
@@ -150,15 +152,14 @@ export default function PdfEditorCanvas() {
 
       const viewport = page.getViewport({ scale: 1 })
 
-      //  페이지 방향 감지
+      // 방향 감지 → 고정 박스 크기 결정
       const isLandscape = viewport.width > viewport.height
-      //  가로면 1020x720, 세로면 720x1020
       const BW = isLandscape ? FIXED_H : FIXED_W
       const BH = isLandscape ? FIXED_W : FIXED_H
       setPageBox({ w: BW, h: BH })
       setPageBoxByPage(prev => ({ ...prev, [pageNum]: { w: BW, h: BH } }))
 
-      //  해당 박스 기준으로 맞춤
+      // 해당 박스 기준으로 맞춤 (canvas 내부 그리기 영역)
       const { s, drawW, drawH, offsetX, offsetY } = getPageFit(viewport.width, viewport.height, BW, BH)
       setFit({ drawW, drawH, offsetX, offsetY })
 
@@ -177,6 +178,8 @@ export default function PdfEditorCanvas() {
       try { await task.promise } catch {} finally { renderTaskRef.current = null }
     }
     void render()
+
+    // 리사이즈 시 재렌더(스케일은 1 고정, 드로잉만 위치 유지)
     const onResize = () => void render()
     window.addEventListener('resize', onResize)
     return () => { window.removeEventListener('resize', onResize); if (renderTaskRef.current) { try { renderTaskRef.current.cancel() } catch {} renderTaskRef.current = null } }
@@ -191,7 +194,7 @@ export default function PdfEditorCanvas() {
     const availableW = window.innerWidth - 16 * 2
     const sH = availableH / pageBox.h //  현재 페이지 박스 기준
     const sW = availableW / pageBox.w //  현재 페이지 박스 기준
-    setPageScale(Math.max(0.1, Math.min(sH, sW))) // 상한 필요 시 추가 가능
+    setPageScale(Math.min(1, Math.max(0.1, Math.min(sH, sW)))) // 1배 초과 금지
   }
 
   // 1) 레이아웃 직후 1회 + 다음 프레임 보정(초기 90→100 효과)
@@ -459,7 +462,7 @@ export default function PdfEditorCanvas() {
   const distributeHorizontally = () => { const items=selectedInPage(); if (items.length<3) return; const sorted=[...items].sort((a,b)=>(toPx(a).x+toPx(a).w/2)-(toPx(b).x+toPx(b).w/2)); const centers=sorted.map(o=>toPx(o).x+toPx(o).w/2); const minC=centers[0], maxC=centers[centers.length-1]; const step=(maxC-minC)/(centers.length-1); sorted.forEach((o,i)=>{ if(i===0||i===sorted.length-1) return; const r=toPx(o); const cx=minC+step*i; applyPos(o.uid, cx - r.w/2, r.y) }) }
   const distributeVertically = () => { const items=selectedInPage(); if (items.length<3) return; const sorted=[...items].sort((a,b)=>(toPx(a).y+toPx(a).h/2)-(toPx(b).y+toPx(b).h/2)); const centers=sorted.map(o=>toPx(o).y+toPx(o).h/2); const minC=centers[0], maxC=centers[centers.length-1]; const step=(maxC-minC)/(centers.length-1); sorted.forEach((o,i)=>{ if(i===0||i===sorted.length-1) return; const r=toPx(o); const cy=minC+step*i; applyPos(o.uid, r.x, cy - r.h/2) }) }
 
-  // 크기 조정(선택 항목에 일괄 적용). factor>1 확대, <1 축소. 중심 유지 + 경계 클램프
+  // 크기 조정(선택 항목에 일괄 적용)
   const resizeSelected = (factor: number) => {
     const items = overlays.filter(o => o.page === currentPage && selected.includes(o.uid))
     if (items.length === 0) return
@@ -471,7 +474,6 @@ export default function PdfEditorCanvas() {
     setOverlays(prev => prev.map(o => {
       if (o.page !== currentPage || !selected.includes(o.uid)) return o
 
-      // ■ 정사각형 타입은 pct 기준으로 직접 스케일 (px→pct 왕복 오차 방지)
       if (isSquareType(o.type)) {
         const s = Math.min(o.wPct, o.hPct)
         let newS = Math.max(Math.max(minPctW, minPctH), s * factor)
@@ -485,7 +487,6 @@ export default function PdfEditorCanvas() {
         return { ...o, xPct: nx, yPct: ny, wPct: newS, hPct: newS }
       }
 
-      // ■ 일반 사각형은 px 기반으로 스케일(중심 유지) 후 pct 변환
       const r = toPx(o)
       let newW = Math.max(minPx, r.w * factor)
       let newH = Math.max(minPx, r.h * factor)
@@ -570,11 +571,11 @@ export default function PdfEditorCanvas() {
         <div style={{ marginLeft:'auto', fontSize:12, color:'#666' }}>드래그로 선택(Shift/Ctrl/⌘ 토글) · Ctrl/⌘ + C/V/D · Delete · Ctrl/⌘ + A</div>
       </div>
 
-      {/* Main (no internal scroll) */}
+      {/* Main: 고정 크기 + 중앙 배치 + 스크롤 */}
       <div style={{ flex:1, display:'flex', justifyContent:'center', alignItems:'flex-start', background:'#f5f5f5', padding:16, overflow:'hidden' }}>
         {pdfDoc && (
-          <div style={{ width: pageBox.w * pageScale, height: pageBox.h * pageScale, display:'flex', justifyContent:'center', alignItems:'flex-start' }}>
-            <div style={{ position:'relative', width: pageBox.w, height: pageBox.h, background:'#fff', boxShadow:'0 4px 12px rgba(0,0,0,0.1)', borderRadius:8, border:'1px solid #e0e0e0', transform:`scale(${pageScale})`, transformOrigin:'top left' }}>
+          <div style={{ width: '100%', display:'flex', justifyContent:'center', alignItems:'flex-start' }}>
+            <div style={{ position:'relative', width: pageBox.w, height: pageBox.h, background:'#fff', boxShadow:'0 4px 12px rgba(0,0,0,0.1)', borderRadius:8, border:'1px solid #e0e0e0', transform:`scale(${pageScale})`, transformOrigin:'top center' }}>
               <canvas ref={canvasRef} style={{ width:'100%', height:'100%', display:'block', borderRadius:8 }} />
 
               {/* 편집 inner 레이어: 페이지 내부 사각형 */}
@@ -595,7 +596,7 @@ export default function PdfEditorCanvas() {
                          scale={pageScale}
                          lockAspectRatio={isSquareType(ov.type) ? 1 : undefined}
                          minWidth={isSquareType(ov.type) ? 20 : 16}
-                         minHeight={isSquareType(ov.type) ? 20 : 16}
+                         minHeight={ov.type === 'textbox' ? 26 : (isSquareType(ov.type) ? 20 : 16)}
                          onMouseDown={(e) => onOverlayMouseDown(e as unknown as MouseEvent, ov.uid)}
                          onDragStart={(e,d) => onOverlayDragStart(ov.uid, e, d)}
                          onDrag={(e,d) => onOverlayDrag(ov.uid, e, d)}
