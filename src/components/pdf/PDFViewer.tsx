@@ -27,6 +27,10 @@ const BASE_W = 720
 const BASE_H = 1020
 const isSquareType = (t: OverlayType) => t === 'checkbox' || t === 'circleslash'
 
+// 뷰어/출력 동기화: 텍스트박스 글꼴 크기(px) → PDF(pt)
+const TEXTBOX_FONT_PX = 12
+const PX_TO_PT = 0.75 // 1px ≈ 0.75pt
+
 // 공통 테두리(달력/텍스트박스/체크박스) 스타일
 const BOX_BORDER_COLOR = rgb(0.6, 0.6, 0.6)
 const BOX_BORDER_W = 0.5
@@ -277,9 +281,10 @@ export default function PDFViewerCanvas() {
               page.drawRectangle({ x, y, width: w, height: h, borderColor: BOX_BORDER_COLOR, borderWidth: BOX_BORDER_W })
               const txt = String(c.value ?? '')
               if (txt) {
-                const padding = Math.max(2, Math.min(6, h * 0.06))
-                const size = Math.min(14, h * 0.36)
+                // 화면 11px과 동일하게 PDF도 고정
+                const size = TEXTBOX_FONT_PX * PX_TO_PT // 11px → 8.25pt
                 const lineHeight = size * 1.25
+                const padding = 0
                 const maxWidth = Math.max(4, w - padding * 2)
 
                 const wrapLines = (text: string) => {
@@ -460,24 +465,21 @@ export default function PDFViewerCanvas() {
               const el = e.currentTarget as HTMLTextAreaElement
               const prev = ov.value
               const next = el.value
-
-              // 내용 적용 후 높이 넘치면 즉시 되돌림(스크롤 금지 + 영역 초과 입력 차단)
-              if (el.scrollHeight > el.clientHeight) {
-                el.value = prev
-                return
-              }
+              if (el.scrollHeight > el.clientHeight) { el.value = prev; return }
               setText(ov.uid, next)
             }}
-            rows={3}
+            spellCheck={false}
             style={{
-              width: '96%',
-              height: '80%',
+              width: '100%',
+              height: '100%',
               border: '1px solid #aaa',
-              borderRadius: 4,
-              padding: '0px',
+              borderRadius: 0,
+              padding: 0,
               resize: 'none',
-              overflow: 'hidden', // 스크롤 숨김
+              overflow: 'hidden',
               boxSizing: 'border-box',
+              fontSize: `${TEXTBOX_FONT_PX}px`,
+              lineHeight: 1.25,
             }}
           />
         )
@@ -507,20 +509,16 @@ export default function PDFViewerCanvas() {
     const verticalPadding = 16 * 2
     const availableH = window.innerHeight - tbH - ftH - verticalPadding - 2
     const availableW = window.innerWidth - 16 * 2
-    //  현재 페이지 박스 기준으로 스케일 계산(가로/세로 자동 대응)
     const sH = availableH / pageBox.h
     const sW = availableW / pageBox.w
-    // 상한 1배(커지지 않음)
     setPageScale(Math.min(1, Math.max(0.1, Math.min(sH, sW))))
   }
 
-  // 1) 레이아웃 직후 1회 + 다음 프레임 보정(초기 90→100 효과)
   useLayoutEffect(() => {
     recalcScale()
     requestAnimationFrame(() => recalcScale())
   }, [])
 
-  // 2) 리사이즈/툴바·푸터 높이 변화/PDF 변경/페이지 박스 변경마다 재계산
   useEffect(() => {
     const onResize = () => recalcScale()
     window.addEventListener('resize', onResize)
@@ -576,7 +574,17 @@ export default function PDFViewerCanvas() {
                   const y = Math.round(ov.yPct * fit.drawH)
                   const size = isSquareType(ov.type) ? Math.min(w, h) : undefined
                   return (
-                    <div key={ov.uid} style={{ position:'absolute', left:x, top:y, width: size ?? w, height: size ?? h, display:'flex', alignItems:'center', justifyContent:'center', border:'1px dashed #888', background:'rgba(255,255,255,0.3)', boxSizing:'border-box' }}>
+                    <div key={ov.uid} style={{
+                      position:'absolute',
+                      left:x,
+                      top:y,
+                      width: size ?? w,
+                      height: size ?? h,
+                      // 보기용 보더/배경은 필요시만 켜세요
+                      // border:'1px dashed #888',
+                      // background:'rgba(255,255,255,0.3)',
+                      boxSizing:'border-box'
+                    }}>
                       {renderOverlay(ov)}
                     </div>
                   )
