@@ -18,10 +18,24 @@ interface OverlayItem {
   yPct: number
   wPct: number
   hPct: number
-  page: number // 1-based
+  page: number // 논리 페이지 번호 (1-based)
   value: string
 }
 
+type Attachment =
+  | { type: 'text'; text: string; x: number; y: number; width: number; height: number }
+  | { type: 'image'; src: string; x: number; y: number; width: number; height: number }
+  | { type: 'video'; src: string; x: number; y: number; width: number; height: number; autoplay?: boolean; loop?: boolean; muted?: boolean; controls?: boolean }
+
+interface LogicalPage {
+  page: number
+  width: number
+  height: number
+  isChange?: 'Y' | 'N'
+  components?: any[]
+  pdfPageNo?: number // 1-based 실제 PDF 페이지, <=0 또는 생략이면 가상페이지
+  attachments?: Attachment[]
+}
 // ===== Consts =====
 const BASE_W = 720
 const BASE_H = 1020
@@ -46,14 +60,15 @@ export default function PDFViewerCanvas() {
   // ===== PDF state =====
   const [file, setFile] = useState<File | null>(null)
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null)
-  const [numPages, setNumPages] = useState(0)
-  const [currentPage, setCurrentPage] = useState(1)
+  const [pdfNumPages, setPdfNumPages] = useState(0)
+  const [currentPage, setCurrentPage] = useState(1) // 논리 페이지 기준
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const renderTaskRef = useRef<RenderTaskType | null>(null)
 
-  // ===== meta / overlays =====
+  // ===== meta / overlays / logical pages =====
   const [meta, setMeta] = useState<{ creationDate: string; user: string; department: string }>(() => ({ creationDate: '', user: '', department: '' }))
   const [overlays, setOverlays] = useState<OverlayItem[]>([])
+  const [vPages, setVPages] = useState<LogicalPage[] | null>(null) // JSON에 정의된 논리 페이지 배열
 
   // ===== UI scale (visual only) =====
   const toolbarRef = useRef<HTMLDivElement | null>(null)
@@ -68,6 +83,8 @@ export default function PDFViewerCanvas() {
   const [pageBox, setPageBox] = useState<{ w:number; h:number }>({ w: BASE_W, h: BASE_H })
   //  페이지별 해상도 기록(JSON 저장 시 사용)
   const [pageBoxByPage, setPageBoxByPage] = useState<Record<number, { w: number; h: number }>>({})
+
+  const totalPages = vPages && vPages.length>0 ? vPages.length : pdfNumPages
 
   // ====== 전역 스크롤 제거(별도 CSS 파일 없이) ======
   useLayoutEffect(() => {
@@ -92,11 +109,11 @@ export default function PDFViewerCanvas() {
   }, [])
 
   // worker
-  useEffect(() => { ;(pdfjsLib as any).GlobalWorkerOptions.workerSrc = workerSrc }, [])
+  useEffect(() => { (pdfjsLib as any).GlobalWorkerOptions.workerSrc = workerSrc }, [])
 
   // load pdf
   useEffect(() => {
-    if (!file) { setPdfDoc(null); setNumPages(0); setCurrentPage(1); return }
+    if (!file) { setPdfDoc(null); setPdfNumPages(0); setCurrentPage(1); return }
     const reader = new FileReader()
     reader.onload = async () => {
       const arrayBuffer = reader.result as ArrayBuffer
@@ -104,56 +121,105 @@ export default function PDFViewerCanvas() {
         const loadingTask = (pdfjsLib as any).getDocument(withCMap ? { data: arrayBuffer, cMapUrl: '/pdfjs/cmaps/', cMapPacked: true } : { data: arrayBuffer })
         const doc: PDFDocumentProxy = await loadingTask.promise
         setPdfDoc(doc)
-        setNumPages(doc.numPages)
+        setPdfNumPages(doc.numPages)
         setCurrentPage(1)
+        // PDF만 새로 연 경우, 이전 JSON 논리페이지/프레임 캐시 리셋
+        setVPages(null)
+        setPageBoxByPage({})
       }
       try { await tryLoad(true) } catch { await tryLoad(false) }
     }
     reader.readAsArrayBuffer(file)
   }, [file])
 
-  // render current page => 캔버스 크기를 페이지 방향에 맞춰 전환, pdf.js는 transform으로 맞춤
+  // render current logical page
   useEffect(() => {
     if (!pdfDoc) return
+
     const render = async () => {
-      if (renderTaskRef.current) { try { renderTaskRef.current.cancel() } catch {} renderTaskRef.current = null }
-      const pageNum = Math.min(Math.max(currentPage, 1), pdfDoc.numPages)
-      const page: PDFPageProxy = await pdfDoc.getPage(pageNum)
+      if (renderTaskRef.current) {
+        try { renderTaskRef.current.cancel() } catch {}
+        renderTaskRef.current = null
+      }
+
       const canvas = canvasRef.current; if (!canvas) return
       const ctx = canvas.getContext('2d'); if (!ctx) return
 
-      const viewport = page.getViewport({ scale: 1 })
+      // ===== 논리/실제 페이지 모드 판정 =====
+      const hasVP = Array.isArray(vPages) && vPages.length > 0
+      const lp = hasVP ? vPages![currentPage - 1] : undefined
+      const mappedNo = (lp && typeof lp.pdfPageNo === 'number' && lp.pdfPageNo > 0)
+        ? Math.min(Math.max(1, lp.pdfPageNo), pdfNumPages)
+        : null
+      const isVirtual = hasVP && !mappedNo
+      const realNo = mappedNo ?? Math.min(Math.max(currentPage, 1), pdfDoc.numPages)
 
-      //  방향 감지 후 카드/캔버스 크기 결정
-      const isLandscape = viewport.width > viewport.height
-      const BW = isLandscape ? BASE_H : BASE_W // 1020 or 720
-      const BH = isLandscape ? BASE_W : BASE_H // 720 or 1020
-      setPageBox({ w: BW, h: BH })
-      setPageBoxByPage(prev => ({ ...prev, [pageNum]: { w: BW, h: BH } }))
+      if (!isVirtual) {
+        // === 실제 PDF 페이지 렌더 ===
+        const page: PDFPageProxy = await pdfDoc.getPage(realNo)
+        const viewport = page.getViewport({ scale: 1 })
 
-      const { s, drawW, drawH, offsetX, offsetY } = getPageFit(viewport.width, viewport.height, BW, BH)
-      setFit({ drawW, drawH, offsetX, offsetY })
+        const isLandscape = viewport.width > viewport.height
+        const BW = isLandscape ? BASE_H : BASE_W
+        const BH = isLandscape ? BASE_W : BASE_H
+        setPageBox({ w: BW, h: BH })
+        setPageBoxByPage(prev => ({ ...prev, [currentPage]: { w: BW, h: BH } }))
 
-      // HiDPI 선명도
-      const dpr = window.devicePixelRatio || 1
-      canvas.style.width  = `${BW}px`
-      canvas.style.height = `${BH}px`
-      canvas.width  = Math.floor(BW * dpr)
-      canvas.height = Math.floor(BH * dpr)
+        const { s, drawW, drawH, offsetX, offsetY } = getPageFit(viewport.width, viewport.height, BW, BH)
+        setFit({ drawW, drawH, offsetX, offsetY })
 
-      const task = (page as any).render({
-        canvasContext: ctx as any,
-        viewport,
-        transform: [s * dpr, 0, 0, s * dpr, offsetX * dpr, offsetY * dpr]
-      }) as any
-      renderTaskRef.current = task as RenderTaskType
-      try { await task.promise } catch {} finally { renderTaskRef.current = null }
+        const dpr = window.devicePixelRatio || 1
+        canvas.style.width  = `${BW}px`
+        canvas.style.height = `${BH}px`
+        canvas.width  = Math.floor(BW * dpr)
+        canvas.height = Math.floor(BH * dpr)
+
+        const task = (page as any).render({
+          canvasContext: ctx as any,
+          viewport,
+          transform: [s * dpr, 0, 0, s * dpr, offsetX * dpr, offsetY * dpr]
+        }) as any
+        renderTaskRef.current = task as RenderTaskType
+        try { await task.promise } catch {} finally { renderTaskRef.current = null }
+      } else {
+        // === 가상 페이지 렌더 ===
+        const W = lp?.width || BASE_W
+        const H = lp?.height || BASE_H
+        const isLandscape = W > H
+        const BW = isLandscape ? BASE_H : BASE_W
+        const BH = isLandscape ? BASE_W : BASE_H
+        setPageBox({ w: BW, h: BH })
+        setPageBoxByPage(prev => ({ ...prev, [currentPage]: { w: BW, h: BH } }))
+
+        // 가상 페이지는 프레임 전체가 draw 영역
+        setFit({ drawW: BW, drawH: BH, offsetX: 0, offsetY: 0 })
+
+        const dpr = window.devicePixelRatio || 1
+        canvas.style.width  = `${BW}px`
+        canvas.style.height = `${BH}px`
+        canvas.width  = Math.floor(BW * dpr)
+        canvas.height = Math.floor(BH * dpr)
+
+        // 흰 배경으로 채움
+        ctx.save()
+        ctx.scale(dpr, dpr)
+        ctx.fillStyle = '#fff'
+        ctx.fillRect(0, 0, BW, BH)
+        ctx.restore()
+      }
     }
+
     void render()
     const onResize = () => void render()
     window.addEventListener('resize', onResize)
-    return () => { window.removeEventListener('resize', onResize); if (renderTaskRef.current) { try { renderTaskRef.current.cancel() } catch {} renderTaskRef.current = null } }
-  }, [pdfDoc, currentPage])
+    return () => {
+      window.removeEventListener('resize', onResize)
+      if (renderTaskRef.current) {
+        try { renderTaskRef.current.cancel() } catch {}
+        renderTaskRef.current = null
+      }
+    }
+  }, [pdfDoc, currentPage, vPages, pdfNumPages])
 
   // ===== JSON load =====
   const jsonFileInputRef = useRef<HTMLInputElement | null>(null)
@@ -167,19 +233,31 @@ export default function PDFViewerCanvas() {
       const txt = await jf.text()
       const obj = JSON.parse(txt)
       if (!Array.isArray(obj?.pages)) { alert('올바른 JSON 포맷이 아닙니다.'); return }
+
+      // 메타 복원
       const creationDate = String(obj.creationDate || '')
       const user = String(obj.user || '')
       const department = String(obj.department || '')
       setMeta({ creationDate, user, department })
 
+      // 논리 페이지 복원
+      const lp: LogicalPage[] = (obj.pages as any[]).map((p, i) => ({
+        page: Number(p.page) || (i + 1),
+        width: Number(p.width) || BASE_W,
+        height: Number(p.height) || BASE_H,
+        isChange: p.isChange === 'Y' ? 'Y' : 'N',
+        components: p.components || [],
+        pdfPageNo: typeof p.pdfPageNo === 'number' ? p.pdfPageNo : undefined,
+        attachments: Array.isArray(p.attachments) ? p.attachments : [],
+      }))
+      setVPages(lp)
+      setCurrentPage(1)
+
+      // 오버레이 복원 (값 포함)
       const restored: OverlayItem[] = []
-      obj.pages.forEach((pg: any) => {
-        const W: number = Number(pg.width) || BASE_W
-        const H: number = Number(pg.height) || BASE_H
-        // 페이지별 박스 기록도 복원(가능한 경우)
-        if (typeof pg.page === 'number' && pg.page >= 1) {
-          setPageBoxByPage(prev => ({ ...prev, [pg.page]: { w: W, h: H } }))
-        }
+      lp.forEach(pg => {
+        const W = pg.width || BASE_W
+        const H = pg.height || BASE_H
         ;(pg.components || []).forEach((c: any) => {
           const xPct = (typeof c.xPct === 'number') ? c.xPct : (c.x / W)
           const yPct = (typeof c.yPct === 'number') ? c.yPct : (c.y / H)
@@ -193,13 +271,17 @@ export default function PDFViewerCanvas() {
             yPct: Math.max(0, Math.min(1, yPct)),
             wPct: Math.max(0.01, Math.min(1, wPct)),
             hPct: Math.max(0.01, Math.min(1, hPct)),
-            page: Number(pg.page) || 1,
+            page: pg.page,
             value: typeof c.value === 'string' ? c.value : '',
           })
         })
       })
       setOverlays(restored)
-      setCurrentPage(1)
+
+      // 프레임 캐시 복원
+      const pb: Record<number, { w:number; h:number }> = {}
+      lp.forEach(p => { pb[p.page] = { w: p.width || BASE_W, h: p.height || BASE_H } })
+      setPageBoxByPage(pb)
     } catch (err) { console.error(err); alert('JSON 로드 중 오류가 발생했습니다.') }
   }
 
@@ -224,20 +306,31 @@ export default function PDFViewerCanvas() {
     if (!pdfDoc) return null
     const now = new Date(); const z=(n:number)=>String(n).padStart(2,'0')
     const creationDate = `${now.getFullYear()}-${z(now.getMonth()+1)}-${z(now.getDate())} ${z(now.getHours())}:${z(now.getMinutes())}:${z(now.getSeconds())}`
-    const out:any = { creationDate, user: meta.user, department: meta.department, pdfInfo:{ totalPages: numPages, canvasWidth: BASE_W, canvasHeight: BASE_H }, pages: [] as any[] }
-    for (let p=1;p<=numPages;p++){
-      const items = overlays.filter(o=>o.page===p)
-      const PB = pageBoxByPage[p] || { w: BASE_W, h: BASE_H }
+
+    const pages: LogicalPage[] = (vPages && vPages.length>0)
+      ? vPages
+      : Array.from({ length: pdfNumPages }, (_, i) => ({ page: i+1, width: (pageBoxByPage[i+1]?.w)||BASE_W, height: (pageBoxByPage[i+1]?.h)||BASE_H, pdfPageNo: i+1, attachments: [] }))
+
+    const out:any = { creationDate, user: meta.user, department: meta.department, pdfInfo:{ totalPages: totalPages, canvasWidth: BASE_W, canvasHeight: BASE_H }, pages: [] as any[] }
+
+    pages.forEach(pg => {
+      const PB = pageBoxByPage[pg.page] || { w: pg.width || BASE_W, h: pg.height || BASE_H }
+      const items = overlays.filter(o=>o.page===pg.page)
       out.pages.push({
-        page:p, width:PB.w, height:PB.h, isChange: items.length>0?'Y':'N',
-        components: items.map(o=>({
+        page: pg.page,
+        width: PB.w,
+        height: PB.h,
+        isChange: items.length>0?'Y':'N',
+        pdfPageNo: pg.pdfPageNo ?? -1,
+        attachments: pg.attachments || [],
+        components: items.map(o => ({
           id:o.id, type:o.type,
           x: Math.round(o.xPct*PB.w), y: Math.round(o.yPct*PB.h),
           width: Math.round(o.wPct*PB.w), height: Math.round(o.hPct*PB.h),
           xPct:o.xPct, yPct:o.yPct, wPct:o.wPct, hPct:o.hPct, value:String(o.value||'')
         }))
       })
-    }
+    })
     return out
   }
   const saveJsonWithValues = () => { const data = buildFilledJson(); if (!data) return; saveAs(new Blob([JSON.stringify(data, null, 2)], { type:'application/json' }), `filled_${new Date().toISOString().slice(0,10)}.json`) }
@@ -266,7 +359,11 @@ export default function PDFViewerCanvas() {
       const data = buildFilledJson(); if (!data) return
 
       for (const pg of data.pages as any[]) {
-        const page = pdfDocLib.getPage((pg.page as number) - 1)
+        // 가상 페이지는 PDF에 만들지 않음(요구 시 addPage로 확장 가능)
+        const realNo = typeof pg.pdfPageNo === 'number' && pg.pdfPageNo > 0 ? pg.pdfPageNo : null
+        if (!realNo) continue
+
+        const page = pdfDocLib.getPage(realNo - 1)
         const pageW = page.getWidth(), pageH = page.getHeight()
         if (debugFrame) page.drawRectangle({ x:0, y:0, width:pageW, height:pageH, borderColor: rgb(1,0,0), borderWidth: 1 })
 
@@ -287,43 +384,37 @@ export default function PDFViewerCanvas() {
                 const padding = 0
                 const maxWidth = Math.max(4, w - padding * 2)
 
+                const wrapWidth = (s: string) => unicodeFont ? unicodeFont.widthOfTextAtSize(s, size) : s.length * size * 0.6
+
                 const wrapLines = (text: string) => {
                   const out: string[] = []
                   const paragraphs = text.replace(/\r\n?/g, '\n').split('\n')
                   for (const p of paragraphs) {
                     if (p === '') { out.push(''); continue }
-                    const hasSpace = /\s/.test(p)
-                    if (hasSpace) {
-                      const words = p.split(/\s+/)
-                      let line = ''
-                      for (const wd of words) {
-                        const test = line ? line + ' ' + wd : wd
-                        const width = unicodeFont ? unicodeFont.widthOfTextAtSize(test, size) : test.length * size * 0.6
-                        if (width <= maxWidth) {
-                          line = test
-                        } else {
-                          if (line) out.push(line)
+                    const words = /\s/.test(p) ? p.split(/\s+/) : Array.from(p)
+                    let line = ''
+                    for (const token of words) {
+                      const test = line ? line + (words === (p as any) ? '' : ' ') + token : token
+                      const width = wrapWidth(test)
+                      if (width <= maxWidth) {
+                        line = test
+                      } else {
+                        if (line) out.push(line)
+                        if (token.length > 1 && words !== (p as any)) {
+                          // 단어 단위 줄바꿈 실패 시 글자 단위로 강제 랩
                           let chunk = ''
-                          for (const ch of wd) {
+                          for (const ch of token) {
                             const t = chunk + ch
-                            const tw = unicodeFont ? unicodeFont.widthOfTextAtSize(t, size) : t.length * size * 0.6
-                            if (tw <= maxWidth) chunk = t
+                            if (wrapWidth(t) <= maxWidth) chunk = t
                             else { if (chunk) out.push(chunk); chunk = ch }
                           }
                           line = chunk
+                        } else {
+                          line = token
                         }
                       }
-                      if (line) out.push(line)
-                    } else {
-                      let line = ''
-                      for (const ch of Array.from(p)) {
-                        const test = line + ch
-                        const width = unicodeFont ? unicodeFont.widthOfTextAtSize(test, size) : test.length * size * 0.6
-                        if (width <= maxWidth) line = test
-                        else { out.push(line); line = ch }
-                      }
-                      if (line) out.push(line)
                     }
+                    if (line) out.push(line)
                   }
                   return out
                 }
@@ -468,6 +559,8 @@ export default function PDFViewerCanvas() {
               if (el.scrollHeight > el.clientHeight) { el.value = prev; return }
               setText(ov.uid, next)
             }}
+            rows={3}
+            style={{ width:'96%', height:'80%', border:'1px solid #aaa', borderRadius:4, padding:'0px', resize:'none', overflow:'hidden', boxSizing:'border-box' }}
             spellCheck={false}
             style={{
               width: '100%',
@@ -533,6 +626,7 @@ export default function PDFViewerCanvas() {
     return () => { window.removeEventListener('resize', onResize); ro.disconnect() }
   }, [pdfDoc, currentPage, pageBox])
 
+  // === UI ===
   return (
     <div style={{ position:'fixed', inset:0, display:'flex', flexDirection:'column' }}>
       {/* ===== Toolbar ===== */}
@@ -556,7 +650,7 @@ export default function PDFViewerCanvas() {
         </div>
         <div style={tb.sep} />
         <button style={tb.btn} onClick={() => setDebugFrame(v => !v)} disabled={!pdfDoc}>{debugFrame ? '디버그: ON' : '디버그: OFF'}</button>
-        <div style={tb.filler}>기준 좌표: {pageBox.w}×{pageBox.h} (페이지별) · 체크박스 y/n · 서클앤슬래시: '', ◯, ⌀, N/A</div>
+        <div style={tb.filler}>기준 좌표: {pageBox.w}×{pageBox.h} · 총 페이지: {totalPages} · 체크박스 y/n · 서클앤슬래시: '', ◯, ⌀, N/A</div>
       </div>
 
       {/* ===== Main (no internal scroll) ===== */}
@@ -589,6 +683,53 @@ export default function PDFViewerCanvas() {
                     </div>
                   )
                 })}
+
+                {/* 가상 페이지의 attachments 미리보기 (텍스트 + 이미지 + 비디오) */}
+                {(() => {
+                  const lp = vPages?.[currentPage - 1]
+                  if (!lp?.attachments?.length) return null
+                  const sx = fit.drawW / (lp.width || pageBox.w)
+                  const sy = fit.drawH / (lp.height || pageBox.h)
+                  return (
+                    <>
+                      {lp.attachments.map((a, idx) => {
+                        const left = Math.round((a.x || 0) * sx)
+                        const top = Math.round((a.y || 0) * sy)
+                        const width = Math.round((a.width || 0) * sx)
+                        const height = Math.round((a.height || 0) * sy)
+                        if (a.type === 'image') {
+                          return (
+                            <div key={`att-${idx}`} style={{ position:'absolute', left, top, width, height }}>
+                              <img src={a.src} alt="attachment" style={{ width:'100%', height:'100%', objectFit:'contain', display:'block' }} />
+                            </div>
+                          )
+                        }
+                        if (a.type === 'video') {
+                          const v = a as any
+                          return (
+                            <div key={`att-${idx}`} style={{ position:'absolute', left, top, width, height }}>
+                              <video
+                                src={v.src}
+                                width={width}
+                                height={height}
+                                controls={v.controls ?? true}
+                                autoPlay={v.autoplay ?? false}
+                                loop={v.loop ?? false}
+                                muted={v.muted ?? true}
+                                style={{ width:'100%', height:'100%', objectFit:'contain', display:'block', borderRadius:4 }}
+                              />
+                            </div>
+                          )
+                        }
+                        return (
+                          <div key={`att-${idx}`} style={{ position:'absolute', left, top, width, height, display:'flex', alignItems:'center', justifyContent:'flex-start', color:'#333', fontSize:14 }}>
+                            {'text' in a ? a.text : ''}
+                          </div>
+                        )
+                      })}
+                    </>
+                  )
+                })()}
               </div>
             </div>
           </div>
@@ -596,14 +737,50 @@ export default function PDFViewerCanvas() {
       </div>
 
       {/* ===== Footer / Pager ===== */}
-      {pdfDoc && (
-        <div ref={footerRef} style={{ display:'flex', alignItems:'center', gap:12, padding:8, borderTop:'1px solid #e0e0e0', background:'#fafafa' }}>
-          <button onClick={() => setCurrentPage(p => Math.max(1, p - 1))} disabled={currentPage <= 1}>이전 페이지</button>
-          <span style={{ minWidth: 60, textAlign: 'center' }}>{currentPage} / {numPages}</span>
-          <button onClick={() => setCurrentPage(p => Math.min(numPages, p + 1))} disabled={currentPage >= numPages}>다음 페이지</button>
-          <input type="range" min={1} max={numPages} value={currentPage} onChange={(e) => setCurrentPage(Number((e.currentTarget as HTMLInputElement).value))} style={{ flexGrow: 1 }} />
-        </div>
-      )}
+      <FooterCanvas
+        pdfDoc={pdfDoc}
+        totalPages={totalPages}
+        currentPage={currentPage}
+        setCurrentPage={setCurrentPage}
+        footerRef={footerRef}
+      />
+    </div>
+  )
+}
+
+// ===== FooterCanvas (detachable, uses props) =====
+type FooterProps = {
+  pdfDoc: PDFDocumentProxy | null
+  totalPages: number
+  currentPage: number
+  setCurrentPage: React.Dispatch<React.SetStateAction<number>>
+  footerRef: React.MutableRefObject<HTMLDivElement | null>
+}
+
+function FooterCanvas({ pdfDoc, totalPages, currentPage, setCurrentPage, footerRef }: FooterProps) {
+  if (!pdfDoc) return null
+  return (
+    <div
+      ref={footerRef}
+      style={{ display: 'flex', alignItems: 'center', gap: 12, padding: 8, borderTop: '1px solid #e0e0e0', background: '#fafafa' }}
+    >
+      <button onClick={() => setCurrentPage(p => Math.max(1, p - 1))} disabled={currentPage <= 1}>
+        이전 페이지
+      </button>
+      <span style={{ minWidth: 60, textAlign: 'center' }}>
+        {currentPage} / {totalPages}
+      </span>
+      <button onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} disabled={currentPage >= totalPages}>
+        다음 페이지
+      </button>
+      <input
+        type="range"
+        min={1}
+        max={totalPages}
+        value={currentPage}
+        onChange={(e) => setCurrentPage(Number((e.currentTarget as HTMLInputElement).value))}
+        style={{ flexGrow: 1 }}
+      />
     </div>
   )
 }
