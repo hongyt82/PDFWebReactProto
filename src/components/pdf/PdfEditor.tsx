@@ -277,7 +277,6 @@ export default function PdfEditorCanvas() {
   const clearPage = () => setOverlays(prev => prev.filter(o => o.page !== currentPage))
   const clearAll  = () => setOverlays([])
 
-  // JSON build/save (pct 신뢰)
   const buildJson = () => {
     if (!pdfDoc) return null
     const out: any = {
@@ -292,6 +291,7 @@ export default function PdfEditorCanvas() {
       const PB = pageBoxByPage[p] || { w: FIXED_W, h: FIXED_H } // 페이지별 해상도(가로/세로 반영)
       out.pages.push({
         page: p,
+        pdfPageNo: p, //에디터에서는 실제 PDF와 동일 번호로 매핑
         width: PB.w,
         height: PB.h,
         isChange: items.length > 0 ? 'Y' : 'N',
