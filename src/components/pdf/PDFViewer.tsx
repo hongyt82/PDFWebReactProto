@@ -560,8 +560,6 @@ export default function PDFViewerCanvas() {
               setText(ov.uid, next)
             }}
             rows={3}
-            style={{ width:'96%', height:'80%', border:'1px solid #aaa', borderRadius:4, padding:'0px', resize:'none', overflow:'hidden', boxSizing:'border-box' }}
-            spellCheck={false}
             style={{
               width: '100%',
               height: '100%',
